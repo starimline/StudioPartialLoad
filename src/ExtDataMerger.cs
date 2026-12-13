@@ -25,18 +25,7 @@ namespace StudioPartialLoad
         internal const string HairAccId = "com.deathweasel.bepinex.hairaccessorycustomizer";
         internal const string MaterialEditorId = "com.deathweasel.bepinex.materialeditor";
 
-        private static readonly string[] MeListKeys =
-        {
-            "RendererPropertyList",
-            "MaterialNamePropertyList",
-            "MaterialFloatPropertyList",
-            "MaterialKeywordPropertyList",
-            "MaterialColorPropertyList",
-            "MaterialTexturePropertyList",
-            "MaterialShaderList",
-            "MaterialCopyList",
-            "ProjectorPropertyList"
-        };
+        private static string[] MeListKeys { get { return GameCompat.MeListKeys; } }
 
         // 眼睛材质优先匹配（涵盖中/日/英眼部关键词，避免 cf_m_face眼白 / eyeline / o_eyebase 被 face 关键词误吞）
         private static readonly string[] EyeMatHints =
@@ -486,11 +475,7 @@ namespace StudioPartialLoad
                     IList outList = Activator.CreateInstance(listType) as IList;
                     if (outList == null) continue;
 
-                    bool isShaderParamList = (key == "MaterialShaderList"
-                        || key == "MaterialFloatPropertyList"
-                        || key == "MaterialColorPropertyList"
-                        || key == "MaterialKeywordPropertyList"
-                        || key == "MaterialTexturePropertyList");
+                    bool isShaderParamList = GameCompat.IsMeShaderParamList(key);
 
                     if (bList != null)
                     {

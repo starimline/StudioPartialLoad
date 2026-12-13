@@ -1,7 +1,23 @@
 # Changelog
 
 All notable changes to **Studio Partial Load** (by **Starimline**) are documented in this file.  
-Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.9.x`) ahead of the `1.0.0` public release.
+Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.10.x`) ahead of the `1.0.0` public release.
+
+---
+
+## [0.10.0] - 2026-12-13
+
+### Added
+- **Koikatsu Sunshine (KKS) Dual-Target Support (`KKS_StudioPartialLoad.dll`)**:
+  - Introduced an isolated platform compatibility layer (`src/Compat/GameCompat.KK.cs` and `src/Compat/GameCompat.KKS.cs`) with zero `#if` directives in shared core files so KK builds remain physically isolated from KKS code.
+  - Updated `build.ps1` with `-Target KK|KKS|All` and `-KksRoot` / `$env:KKS_DIR` support (`.NET 3.5` for KK, `.NET 4.x / Unity 2019.4` for KKS).
+  - Full KKS Studio & Maker compatibility with HF Patch plugins (`KKS_ExtensibleSaveFormat`, `KKSAPI`, `MoreAccessories`, `KKS_MaterialEditor v5.0` including `MaterialVectorPropertyList` and `MaterialCubemapPropertyList`, `KKS_OverlayMods`, `KKSABMX`, `KKS_MoreOutfits`, `KKS_Pushup`, `KKS_Colliders`, `KKS_DynamicBoneDistributionEditor`, `KKS_SliderHighlight`, `DragAndDrop.KoikatsuSunshine`, `KKS_CoordinateLoadOption`).
+  - Added KKS 4-outfit default bounds (`Plain/Swim/Pajamas/Bathing`), Maker 8-parameter `LoadFileLimited` + `tglChaLoadExtension` toggle guard, `ChaFileAbout` sync under `Info`, and seamless legacy KK character card fallback (`LoadCharaFileKoikatsu`).
+
+### Fixed
+- **Coordinate ABMX `version=2` Deserialization Warning**: Updated `AbmxAndBustMerger.FilterCoordinateExtBones` to reuse `KKABMX.Core.BoneController.ReadCoordModifiers` (supporting both `v2` `Dictionary` and `v3` `List<BoneModifier>`) and write filtered coordinate `ABMData` as `version = 3`.
+- **Outdoor Shoes False-Positive Reload Warning**: Updated `ClothesMerger.EnsureClothesVisible` to respect `fileStatus.shoesType` so inactive indoor/outdoor shoe slots no longer trigger spurious `clothes kind 7/8 missing` warnings and redundant reloads.
+- **Invalid Drop Message Polish**: Simplified the unsupported drag-and-drop status text to remove hardcoded `KK` wording and redundant suffix.
 
 ---
 

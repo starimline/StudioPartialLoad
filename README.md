@@ -1,9 +1,9 @@
-# Studio Partial Load (`KK_StudioPartialLoad`)
+# Studio Partial Load
 
-适用于《恋活 / Koikatsu》**CharaStudio** 与 **Character Maker** 的高精度卡片部分读取与拖拽插件。  
-A fine-grained partial card loader and built-in drag-and-drop plugin for **Koikatsu** (`CharaStudio` & `Character Maker`, not KKS).
+适用于《恋活 / Koikatsu》与《恋活 Sunshine / Koikatsu Sunshine》**CharaStudio** 与 **Character Maker** 的高精度卡片部分读取与拖拽插件。  
+A fine-grained partial card loader and built-in drag-and-drop plugin for **Koikatsu (KK)** and **Koikatsu Sunshine (KKS)** (`CharaStudio` & `Character Maker`).
 
-[中文](#中文) | [English](#english) | [Releases](https://github.com/starimline/KK_StudioPartialLoad/releases) | [Changelog](CHANGELOG.md)
+[中文](#中文) | [English](#english) | [Releases](https://github.com/starimline/StudioPartialLoad/releases) | [Changelog](CHANGELOG.md)
 
 ---
 
@@ -13,10 +13,11 @@ A fine-grained partial card loader and built-in drag-and-drop plugin for **Koika
 
 在 Studio 或捏人界面读入/拖入人物卡与服装卡时，按勾选项目精确替换目标部位，避免误改原角色的身材、发饰、骨骼、贴图或材质：
 
+- **KK / KKS 双端支持**：独立适配 Koikatsu 与 Koikatsu Sunshine（含 HF Patch 全套插件），在 KKS 中可直接部分读取 KKS 卡与旧 KK 卡。
 - **人物卡 19 项细分读取**：独立拆分基础形态、服装与饰品、皮肤/眼贴图（KSOX）、骨骼（ABMX / StateSync）与材质（MaterialEditor），内置「仅换脸 / 仅换身体 / 仅换体肤材质 / 仅换发 / 仅换装」5 大预设。
 - **服装卡 6 项读取与槽位管理**：一键换装保发饰、按 9 个服装部位与 20+ 饰品槽位精细控制，支持「覆盖 / 追加空槽」、悬停 3D 模型轮廓高亮、单槽瞬时移除与撤销。
 - **独立扁平 UI 与双语切换**：中/英双语界面，不干扰视角拖动，关闭总开关时半透明退让并直通游戏原版读取。
-- **内置拖拽与多插件兼容**：未安装 `DragAndDrop` 时自动接管拖卡（支持人物/服装/场景/姿势卡，按住 `Shift` 拖入导入场景），已安装时自动静默退让；兼容 `MoreAccessories`、`MoreOutfits`、`KKABMX`、`MaterialEditor`、`OverlayMods` 等常见插件。
+- **内置拖拽与多插件兼容**：未安装 `DragAndDrop` 时自动接管拖卡（支持人物/服装/场景/姿势卡，按住 `Shift` 拖入导入场景），已安装时自动静默退让；兼容 `MoreAccessories`、`MoreOutfits`、`ABMX`、`MaterialEditor`（含 v5.0）、`OverlayMods`、`Pushup` 等常见插件。
 
 ![中文界面预览](docs/preview_cn.png)
 
@@ -60,9 +61,13 @@ A fine-grained partial card loader and built-in drag-and-drop plugin for **Koika
 
 ### 安装与使用
 
-1. **环境依赖**：Koikatsu（非 KKS）、BepInEx 5.x、[KKAPI](https://github.com/IllusionMods/IllusionModdingAPI)、[KK_BepisPlugins](https://github.com/IllusionMods/BepisPlugins)。
-2. 从 [Releases](https://github.com/starimline/KK_StudioPartialLoad/releases) 下载 `KK_StudioPartialLoad_vX.Y.Z.zip`，解压至游戏根目录（或将 `StudioPartialLoad.dll` 放入 `BepInEx\plugins\`）。
-3. 启动 **CharaStudio** 或 **Koikatu (Maker)**，按 **`Ctrl + L`** 打开/隐藏面板，点击左上角开启总开关即可生效。
+1. **环境依赖**：
+   - **Koikatsu (KK)**：BepInEx 5.x、[KKAPI](https://github.com/IllusionMods/IllusionModdingAPI)、[KK_BepisPlugins](https://github.com/IllusionMods/BepisPlugins)。
+   - **Koikatsu Sunshine (KKS)**：BepInEx 5.x、[KKSAPI](https://github.com/IllusionMods/IllusionModdingAPI)、[KKS_BepisPlugins](https://github.com/IllusionMods/BepisPlugins)（HF Patch 已内置）。
+2. 从 [Releases](https://github.com/starimline/StudioPartialLoad/releases) 按游戏版本下载对应压缩包并解压至游戏根目录：
+   - KK：`KK_StudioPartialLoad_vX.Y.Z.zip`（含 `BepInEx\plugins\StudioPartialLoad.dll`）
+   - KKS：`KKS_StudioPartialLoad_vX.Y.Z.zip`（含 `BepInEx\plugins\KKS_StudioPartialLoad.dll`）
+3. 启动 **CharaStudio** 或 **Character Maker**，按 **`Ctrl + L`** 打开/隐藏面板，点击左上角开启总开关即可生效。
 4. 按 **`F1`** 可在 `Studio Partial Load` 中调整总开关、快捷键、界面语言（`CN` / `EN`）、底栏悬停提示与 3D 轮廓高亮。
 
 ---
@@ -73,10 +78,11 @@ A fine-grained partial card loader and built-in drag-and-drop plugin for **Koika
 
 Selectively load parts of Character or Coordinate cards in **CharaStudio** and **Character Maker** without overwriting your character's body, hair accessories, bones, overlays, or materials:
 
+- **KK & KKS Dual Support**: Native builds for both Koikatsu and Koikatsu Sunshine (including full HF Patch compatibility), with seamless partial loading of both KKS and legacy KK cards in KKS.
 - **19-Option Character Partial Load**: Independently toggle base face/body/height/skin/hair/info, clothes & accessories, KSOX overlays, ABMX / StateSync bones, and MaterialEditor shaders, plus 5 one-click presets (`Face`, `Body`, `Skin Mat`, `Hair+Acc`, `Outfit`).
 - **6-Option Coordinate Load & Slot Manager**: Keep hair accessories automatically, pick from 9 clothing parts and 20+ accessory slots, switch between `Replace` and `Append`, hover for 3D model contour highlights, and remove or undo individual accessory slots instantly.
 - **Clean Flat UI (CN / EN)**: Non-intrusive panel that never interrupts camera drags; turns translucent when toggled OFF and passes loads directly through to the game.
-- **Built-In Drag-and-Drop & Plugin Compatibility**: Handles Character, Coordinate, Scene (`Shift` to import), and Pose drops automatically when standalone `DragAndDrop` is not installed, and yields silently when it is. Compatible with `MoreAccessories`, `MoreOutfits`, `KKABMX`, `MaterialEditor`, `OverlayMods`, and more.
+- **Built-In Drag-and-Drop & Plugin Compatibility**: Handles Character, Coordinate, Scene (`Shift` to import), and Pose drops automatically when standalone `DragAndDrop` is not installed, and yields silently when it is. Compatible with `MoreAccessories`, `MoreOutfits`, `ABMX`, `MaterialEditor` (including v5.0), `OverlayMods`, `Pushup`, and more.
 
 ![English UI Preview](docs/preview_en.png)
 
@@ -120,17 +126,28 @@ Selectively load parts of Character or Coordinate cards in **CharaStudio** and *
 
 ### Installation & Usage
 
-1. **Requirements**: Koikatsu (not KKS), BepInEx 5.x, [KKAPI](https://github.com/IllusionMods/IllusionModdingAPI), and [KK_BepisPlugins](https://github.com/IllusionMods/BepisPlugins).
-2. Download `KK_StudioPartialLoad_vX.Y.Z.zip` from [Releases](https://github.com/starimline/KK_StudioPartialLoad/releases) and extract it to your game root folder (or put `StudioPartialLoad.dll` in `BepInEx\plugins\`).
+1. **Requirements**:
+   - **Koikatsu (KK)**: BepInEx 5.x, [KKAPI](https://github.com/IllusionMods/IllusionModdingAPI), and [KK_BepisPlugins](https://github.com/IllusionMods/BepisPlugins).
+   - **Koikatsu Sunshine (KKS)**: BepInEx 5.x, [KKSAPI](https://github.com/IllusionMods/IllusionModdingAPI), and [KKS_BepisPlugins](https://github.com/IllusionMods/BepisPlugins) (included in HF Patch).
+2. Download the matching package from [Releases](https://github.com/starimline/StudioPartialLoad/releases) and extract it to your game root folder:
+   - KK: `KK_StudioPartialLoad_vX.Y.Z.zip` (`BepInEx\plugins\StudioPartialLoad.dll`)
+   - KKS: `KKS_StudioPartialLoad_vX.Y.Z.zip` (`BepInEx\plugins\KKS_StudioPartialLoad.dll`)
 3. Start **CharaStudio** or **Character Maker**, press **`Ctrl + L`** to toggle the window, and enable the master switch.
 4. Press **`F1`** to configure the hotkey, UI language (`CN` / `EN`), hover tooltips, and 3D contour highlighting.
 
 ### Building from Source
 
-Requires Windows `.NET Framework 3.5` (`csc.exe`):
+Requires Windows `.NET Framework 3.5` (for KK) and/or `.NET Framework 4.x` (for KKS) `csc.exe`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ".\build.ps1" -GameRoot "C:\Path\To\Koikatu"
+# Build KK (outputs StudioPartialLoad.dll)
+powershell -ExecutionPolicy Bypass -File ".\build.ps1" -Target KK -GameRoot "C:\Path\To\Koikatu"
+
+# Build KKS (outputs KKS_StudioPartialLoad.dll)
+powershell -ExecutionPolicy Bypass -File ".\build.ps1" -Target KKS -KksRoot "C:\Path\To\KoikatuSunshine"
+
+# Build both KK & KKS
+powershell -ExecutionPolicy Bypass -File ".\build.ps1" -Target All -GameRoot "C:\Path\To\Koikatu" -KksRoot "C:\Path\To\KoikatuSunshine"
 ```
 
 ---

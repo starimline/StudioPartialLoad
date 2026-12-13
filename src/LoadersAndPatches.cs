@@ -302,7 +302,7 @@ namespace StudioPartialLoad
             origCoordIdx = ctrl.fileStatus.coordinateType;
             try { ctrl.AssignCoordinate((ChaFileDefine.CoordinateType)origCoordIdx); } catch { }
 
-            bool clamped = origCoordIdx < 0 || origCoordIdx > 6;
+            bool clamped = origCoordIdx < 0 || origCoordIdx >= GameCompat.DefaultCoordCount;
             if (clamped) ctrl.fileStatus.coordinateType = 0;
             try
             {
@@ -720,7 +720,7 @@ namespace StudioPartialLoad
             }
 
             ChaFileControl src = new ChaFileControl();
-            if (!src.LoadCharaFile(srcPath, 255, true, true) || src.custom == null || src.coordinate == null)
+            if (!GameCompat.LoadSourceCharaCard(src, srcPath) || src.custom == null || src.coordinate == null)
             {
                 StatusMessage = "人物卡读取失败。";
                 return false;
@@ -741,13 +741,14 @@ namespace StudioPartialLoad
                 byte origSex = before.parameter != null ? before.parameter.sex : (byte)1;
                 before.parameter = src.parameter;
                 if (before.parameter != null) before.parameter.sex = origSex;
+                GameCompat.CopyExtraCharaInfo(before, src);
             }
 
-            // 2) 服装本体 + 服装饰品 + 头发饰品 精确三分离合并（完整支持 MoreOutfits 额外套装 7..N 与 moreAccessories 20+ 槽）
+            // 2) 服装本体 + 服装饰品 + 头发饰品 精确三分离合并（完整支持 MoreOutfits 额外套装与 moreAccessories 20+ 槽）
             AccessoryMerger.CharacterAccMergePlan accPlan = AccessoryMerger.MergeCharacterClothesAndAccessories(
                 before, src, Plugin.CClothes, Plugin.CClothesAcc, Plugin.CHairAcc, idx, null, false);
 
-            int finalCoordCount = before.coordinate != null ? before.coordinate.Length : 7;
+            int finalCoordCount = before.coordinate != null ? before.coordinate.Length : GameCompat.DefaultCoordCount;
             int safeCoordIdx = (idx >= 0 && idx < finalCoordCount) ? idx : 0;
             if (before.status != null) before.status.coordinateType = safeCoordIdx;
             if (ctrl.fileStatus != null && ctrl.fileStatus.coordinateType >= finalCoordCount)
@@ -1007,19 +1008,7 @@ namespace StudioPartialLoad
 
         internal static void PatchMaker(Harmony harmony)
         {
-            try
-            {
-                MethodInfo limited = typeof(ChaFileControl).GetMethod("LoadFileLimited",
-                    new Type[] { typeof(string), typeof(byte), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) });
-                if (limited != null)
-                {
-                    harmony.Patch(limited,
-                        new HarmonyMethod(typeof(Loader).GetMethod("MakerLimitedBefore", BindingFlags.Static | BindingFlags.NonPublic)),
-                        null, null, null, null);
-                    Plugin.Log.LogInfo("maker patch ok: LoadFileLimited (unified LoadCharaFile takeover)");
-                }
-            }
-            catch (Exception e) { Plugin.Log.LogWarning("maker patch LoadFileLimited failed: " + e.Message); }
+            GameCompat.PatchMakerPlatform(harmony);
 
             try
             {
@@ -1040,7 +1029,7 @@ namespace StudioPartialLoad
 
         /// <summary>
         /// v0.9.0 Maker 人物卡部分读取：复用与 Studio 完全一致的 BuildFilteredCharacterCard 合成过滤卡，
-        /// 再通过原生 LoadFileLimited(filteredPath, true, true, true, true, true) 载入一次，
+        /// 再通过原生 LoadFileLimited 载入一次，
         /// 确保 KKAPI.Maker.ChaFileControl_LoadLimitedPostHook 完整触发 KKABMX/Pushup/MaterialEditor/KSOX 重载！
         /// </summary>
         private static bool LoadMakerCharacterPartial(ChaControl ctrl, string path)
@@ -1061,7 +1050,7 @@ namespace StudioPartialLoad
                 Plugin.Bypass = true;
                 try
                 {
-                    target.LoadFileLimited(filteredPath, origSex, true, true, true, true, true);
+                    GameCompat.CallLoadFileLimitedAll(target, filteredPath, origSex);
                 }
                 finally { Plugin.Bypass = false; }
 
@@ -1096,7 +1085,7 @@ namespace StudioPartialLoad
             }
         }
 
-        private static bool MakerLimitedBefore(
+        internal static bool HandleMakerLimitedBefore(
             ChaFileControl __instance,
             string filename,
             ref bool face,
@@ -1104,6 +1093,7 @@ namespace StudioPartialLoad
             ref bool hair,
             ref bool parameter,
             ref bool coordinate,
+            ref bool extension,
             ref bool __result)
         {
             try
@@ -1121,10 +1111,10 @@ namespace StudioPartialLoad
                     return false;
                 }
 
-                // 全选 17 项：直接放行原生 LoadFileLimited（零临时卡开销，完整触发 KKAPI ChaFileControl_LoadLimitedPostHook！）
+                // 全选始终零开销直通原生 LoadFileLimited（完整触发 KKAPI ChaFileControl_LoadLimitedPostHook！）
                 if (Plugin.AllCharacterSelected())
                 {
-                    face = true; body = true; hair = true; parameter = true; coordinate = true;
+                    face = true; body = true; hair = true; parameter = true; coordinate = true; extension = true;
                     StatusMessage = "已完整读取人物卡: " + Path.GetFileName(filename);
                     return true;
                 }
@@ -1135,7 +1125,7 @@ namespace StudioPartialLoad
             }
             catch (Exception e)
             {
-                Plugin.Log.LogWarning("MakerLimitedBefore: " + e.Message);
+                Plugin.Log.LogWarning("HandleMakerLimitedBefore: " + e.Message);
                 return true;
             }
         }

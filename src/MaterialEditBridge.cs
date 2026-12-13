@@ -32,12 +32,7 @@ namespace StudioPartialLoad
         private static readonly Dictionary<int, List<KeyValuePair<FieldInfo, object>>> Captured
             = new Dictionary<int, List<KeyValuePair<FieldInfo, object>>>();
 
-        private static readonly string[] Lists =
-        {
-            "RendererPropertyList", "MaterialNamePropertyList", "MaterialFloatPropertyList",
-            "MaterialKeywordPropertyList", "MaterialColorPropertyList", "MaterialTexturePropertyList",
-            "MaterialShaderList", "MaterialCopyList", "ProjectorPropertyList"
-        };
+        private static string[] Lists { get { return GameCompat.MeListKeys; } }
 
         private static bool _patched;
         private static int _ticks;

@@ -412,9 +412,9 @@ namespace StudioPartialLoad
         {
             try
             {
-                string direct = Path.Combine(Paths.PluginPath, "KK_SliderHighlight.dll");
+                string direct = Path.Combine(Paths.PluginPath, GameCompat.SliderHighlightDllName);
                 if (File.Exists(direct)) return direct;
-                string[] found = Directory.GetFiles(Paths.PluginPath, "KK_SliderHighlight.dll", SearchOption.AllDirectories);
+                string[] found = Directory.GetFiles(Paths.PluginPath, GameCompat.SliderHighlightDllName, SearchOption.AllDirectories);
                 if (found != null && found.Length > 0) return found[0];
             }
             catch { }

@@ -72,10 +72,21 @@ namespace StudioPartialLoad
             GameObject[] objs = null;
             try { objs = ctrl.objClothes; } catch { }
             byte[] states = null;
-            try { states = ctrl.fileStatus != null ? ctrl.fileStatus.clothesState : null; } catch { }
+            byte shoesType = 0;
+            try
+            {
+                if (ctrl.fileStatus != null)
+                {
+                    states = ctrl.fileStatus.clothesState;
+                    shoesType = ctrl.fileStatus.shoesType;
+                }
+            }
+            catch { }
             int count = cl.parts != null ? cl.parts.Length : 0;
             for (int k = 0; k < 9 && k < count; k++)
             {
+                if (k == 7 && shoesType == 1) continue;
+                if (k == 8 && shoesType == 0) continue;
                 if (cl.parts[k] == null || cl.parts[k].id == 0) continue;
                 if (states != null && k < states.Length && states[k] != 0) continue;
                 GameObject go = (objs != null && k < objs.Length) ? objs[k] : null;

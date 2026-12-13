@@ -148,7 +148,7 @@ namespace StudioPartialLoad
 
         private static Type FindPushupType(string shortName)
         {
-            Assembly asm = ReflectionUtil.FindAssembly("KK_Pushup");
+            Assembly asm = ReflectionUtil.FindAssembly(GameCompat.PushupAssemblyName);
             if (asm == null) return null;
             try
             {
@@ -482,6 +482,8 @@ namespace StudioPartialLoad
         {
             List<object> result = new List<object>();
             if (data == null || data.data == null) return result;
+            if (TryInvokeAbmxReader("ReadModifiers", data, result)) return result;
+
             object raw;
             if (!data.data.TryGetValue("boneData", out raw)) return result;
             byte[] bytes = raw as byte[];
@@ -499,6 +501,37 @@ namespace StudioPartialLoad
             if (items == null) return result;
             foreach (object item in items) if (item != null) result.Add(item);
             return result;
+        }
+
+        private static List<object> ReadAbmCoordBones(PluginData data)
+        {
+            List<object> result = new List<object>();
+            if (data == null || data.data == null) return result;
+            // 服装卡 ABMData 同时存在 v2 (Dictionary<string, BoneModifierData>) 与 v3 (List<BoneModifier>)，
+            // 优先复用 KKABMX/KKSABMX 原生 ReadCoordModifiers，彻底消除跨版本反序列化异常。
+            if (TryInvokeAbmxReader("ReadCoordModifiers", data, result)) return result;
+            return ReadAbmBones(data);
+        }
+
+        private static bool TryInvokeAbmxReader(string methodName, PluginData data, List<object> target)
+        {
+            try
+            {
+                Type ctrlType = ReflectionUtil.FindLoadedType("KKABMX.Core.BoneController");
+                if (ctrlType == null) return false;
+                MethodInfo m = ctrlType.GetMethod(methodName,
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+                    null, new Type[] { typeof(PluginData) }, null);
+                if (m == null) return false;
+                IEnumerable items = m.Invoke(null, new object[] { data }) as IEnumerable;
+                if (items == null) return true;
+                foreach (object item in items) if (item != null) target.Add(item);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static byte[] WriteAbmBones(List<object> bones)
@@ -670,7 +703,7 @@ namespace StudioPartialLoad
                 }
                 else if (cardAbmx != null)
                 {
-                    List<object> cardBones = ReadAbmBones(cardAbmx);
+                    List<object> cardBones = ReadAbmCoordBones(cardAbmx);
                     List<object> kept = new List<object>(cardBones.Count);
                     for (int i = 0; i < cardBones.Count; i++)
                     {
@@ -693,7 +726,7 @@ namespace StudioPartialLoad
                     else
                     {
                         PluginData filtered = new PluginData();
-                        filtered.version = 2;
+                        filtered.version = 3;
                         filtered.data = new Dictionary<string, object>();
                         filtered.data["boneData"] = WriteAbmBones(kept);
                         ExtendedSave.SetExtendedDataById(current, AbmxId, filtered);
@@ -803,7 +836,7 @@ namespace StudioPartialLoad
 
                 Type ctrlType = boneCtrl.GetType();
                 ChaFileDefine.CoordinateType coordType = (ChaFileDefine.CoordinateType)snap.CoordIndex;
-                int coordCount = (ctrl.chaFile != null && ctrl.chaFile.coordinate != null) ? ctrl.chaFile.coordinate.Length : 7;
+                int coordCount = (ctrl.chaFile != null && ctrl.chaFile.coordinate != null) ? ctrl.chaFile.coordinate.Length : GameCompat.DefaultCoordCount;
 
                 MethodInfo getAll = ctrlType.GetMethod("GetAllModifiers", Type.EmptyTypes);
                 MethodInfo getOrAdd = null;

@@ -11,12 +11,12 @@ using Studio;
 using UnityEngine;
 
 [assembly: AssemblyTitle("Studio Partial Load")]
-[assembly: AssemblyDescription("Fine-grained partial card loader and built-in drag-and-drop for Koikatsu (Maker & CharaStudio).")]
+[assembly: AssemblyDescription(StudioPartialLoad.GameCompat.AssemblyDescriptionText)]
 [assembly: AssemblyCompany("Starimline")]
 [assembly: AssemblyProduct("Studio Partial Load")]
 [assembly: AssemblyCopyright("Copyright (c) Starimline")]
-[assembly: AssemblyVersion("0.9.11.0")]
-[assembly: AssemblyFileVersion("0.9.11.0")]
+[assembly: AssemblyVersion("0.10.0.0")]
+[assembly: AssemblyFileVersion("0.10.0.0")]
 
 namespace StudioPartialLoad
 {
@@ -27,21 +27,21 @@ namespace StudioPartialLoad
         public int? Order;
     }
 
-    /// <summary>Studio Partial Load v0.9.11 by Starimline</summary>
+    /// <summary>Studio Partial Load v0.10.0 by Starimline</summary>
     [BepInPlugin(Guid, "Studio Partial Load", Version)]
     [BepInDependency("com.bepis.bepinex.extendedsave", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.joan6694.illusionplugins.moreaccessories", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.deathweasel.bepinex.materialeditor", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("KKABMX.Core", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.deathweasel.bepinex.pushup", BepInDependency.DependencyFlags.SoftDependency)]
-    [BepInDependency("com.jim60105.kk.coordinateloadoption", BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(GameCompat.CoordLoadOptionGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.deathweasel.bepinex.moreoutfits", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("keelhauled.draganddrop", BepInDependency.DependencyFlags.SoftDependency)]
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.starimline.partialload";
         public const string Author = "Starimline";
-        public const string Version = "0.9.11";
+        public const string Version = "0.10.0";
 
         internal static ManualLogSource Log;
 

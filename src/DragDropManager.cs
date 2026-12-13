@@ -364,7 +364,7 @@ namespace StudioPartialLoad
 
             if (charas.Count == 0 && coords.Count == 0 && scenes.Count == 0 && poses.Count == 0)
             {
-                if (ignored > 0) Loader.StatusMessage = "拖入的文件不是有效的 KK 卡片（已忽略）。";
+                if (ignored > 0) Loader.StatusMessage = "拖入的文件不是有效的卡片。";
                 return;
             }
 
@@ -523,24 +523,20 @@ namespace StudioPartialLoad
                 {
                     Studio.CheckScene.unityActionYes = delegate
                     {
-                        Manager.Scene.Instance.UnLoad();
+                        GameCompat.UnloadStudioCheckScene();
                         studio.StartCoroutine(studio.LoadSceneCoroutine(scenePath));
                         Loader.StatusMessage = "已加载场景卡: " + Path.GetFileName(scenePath);
                     };
                     Studio.CheckScene.unityActionNo = delegate
                     {
-                        Manager.Scene.Instance.UnLoad();
+                        GameCompat.UnloadStudioCheckScene();
                     };
                     if (studio.systemButtonCtrl != null)
                     {
                         Sprite sp = ReflectionUtil.GetMember(studio.systemButtonCtrl, "spriteInit", true) as Sprite;
                         if (sp != null) Studio.CheckScene.sprite = sp;
                     }
-                    Manager.Scene.Instance.LoadReserve(new Manager.Scene.Data
-                    {
-                        levelName = "StudioCheck",
-                        isAdd = true
-                    }, false);
+                    GameCompat.LoadStudioCheckScene();
                     return;
                 }
                 catch (Exception e)
@@ -565,7 +561,7 @@ namespace StudioPartialLoad
             // - 关闭或全选 17 项时零开销直通原生（完整触发 KKAPI ChaFileControl_LoadLimitedPostHook）；
             // - 部分勾选时 MakerLimitedBefore 自动复用 Studio 合成引擎写出 filteredPath 再经 LoadFileLimited 单次载入；
             // 注意：Illusion 原版 LoadFileLimited 即使成功也固定返回 false，必须以 GetLastErrorCode() == 0 判成败！
-            ctrl.chaFile.LoadFileLimited(path, origSex, true, true, true, true, true);
+            GameCompat.CallLoadFileLimitedAll(ctrl.chaFile, path, origSex);
             if (Plugin.Enabled.Value && !Plugin.AnyCharacterSelected()) return;
             if (ctrl.chaFile.GetLastErrorCode() != 0)
             {
