@@ -1,0 +1,90 @@
+# Changelog
+
+All notable changes to **Studio Partial Load** (by **Starimline**) are documented in this file.  
+Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.9.x`) ahead of the `1.0.0` public release.
+
+---
+
+## [0.9.10] - 2026-12-12
+
+### Fixed
+- **Face-Only Load Eye/Overlay/Material Refresh**: Removed the `ChaControl.Reload` flag override (`noChangeClothes/noChangeBody`) introduced in `0.9.9`, which caused `KKAPI.Chara.CharacterApi.Hooks.ReloadNoAsyncPostHook` to skip `CharacterApi.ReloadChara` (leaving `KoiSkinOverlayX`, `MaterialEditor`, `KKABMX`, and other character controllers unrefreshed on face-only loads). Restored full native KKAPI reload lifecycle while keeping the two-step `SkirtPhysicsFixer` stabilizer active.
+
+---
+
+## [0.9.9] - 2026-12-12
+
+### Changed & Fixed
+- **UGUI Disabled-State Readability**: Kept single-layer non-stacked alpha and `100%` opaque enabled state while raising disabled title/body alpha from `0.74` to `0.85` and lifting all disabled text/badge alphas to `>= 0.76`.
+- **`SkirtPhysicsFixer` Two-Step Timing & Vanilla Collider Whitelist**:
+  - Eliminated duplicate reload triggers via `ChangeCharaPatch` / `LoadClothesFilePatch` `__state` + `LoadInProgress` guards.
+  - Restricted body collider collection strictly to vanilla `cf_hit_*` / `cm_hit_*` colliders (preventing third-party colliders from being bound to skirts).
+  - Updated Stage 1 to wait at least 8 frames and poll `DBDECharaController.IsLoading == false` (up to 20 frames), then split execution across two frames (Frame N syncs `KK_Colliders` -> `yield return null` so `LateUpdate()` runs -> Frame N+1 rebuilds only drifted/abnormal skirt `DynamicBone` chains without resetting healthy skirts).
+- **Build & Code Slimming**: Removed 278 lines of obsolete IMGUI/legacy dead code and enabled `/filealign:512` in `build.ps1` (`-16 KB` DLL size).
+
+---
+
+## [0.9.7 – 0.9.8] - 2026-12-11 – 2026-12-12
+
+### Added & Changed
+- **Pure-Code UGUI Rewrite (`PartialLoadWindow.cs`)**: Completely replaced Unity IMGUI with a dedicated `DontDestroyOnLoad` `Canvas` (`ScreenSpaceOverlay`, `sortingOrder = 1001`, `CanvasScaler`, `GraphicRaycaster`), eliminating `GUI.matrix`/`GUI.skin` cross-plugin interference, 2K 1px line jitter, and `Input.ResetInputAxes()` camera-drag interruptions. Added per-`Text` `XUnity.AutoTranslator` UGUI exemption and flat charcoal styling.
+- **Studio Skirt Physics Stabilizer (`SkirtPhysicsFixer.cs`)**: Added zero-per-frame-overhead post-reload skirt `DynamicBone` recovery and `Performancer` wake-up for repeated card swaps in CharaStudio.
+- **3D Model Contour Highlighting (`ContourHighlighter.cs`)**: Added real-time mesh outline highlighting when hovering clothing parts or accessory slots in both Maker and Studio (read-only shader resource extraction from `KK_SliderHighlight` in Studio, pooled materials, automatic restore on `ScreenshotManager.OnPreCapture`).
+- **Lightweight Per-Slot Accessory Removal & In-Memory Undo**: Replaced full-card `SaveCharaFile` + `Reload` removal with instant per-slot `ChangeAccessory(slot, 120, ...)` cleanup and zero-disk-write in-memory undo snapshots.
+
+---
+
+## [0.9.1 – 0.9.6] - 2026-12-07 – 2026-12-10
+
+### Added & Changed
+- **19-Option Character & 6-Option Coordinate Architecture**:
+  - Split character body base into `Base Body`, `Height+Head`, and `Base Skin`.
+  - Split coordinate bones into `Body Bone` and `Cloth Bone` with live-memory `KKABMX.BoneController` + `ABMXStateSync.OutfitSyncController` snapshots.
+- **Headmod-Safe Face Material Migration**: When `Base Face` is unchecked and `Face Mat` is checked, unconditionally preserves target head UV-bound textures and transfers only shader/scalar/color/keyword and UV-independent detail textures to live target skin materials.
+- **Non-Destructive Coexistence & Auto-Yielding Drag-and-Drop**: Removed Harmony unpatching of third-party plugins; `DragDropManager` automatically detects external `DragAndDrop` at `Start()` and silently yields without exposing compatibility toggles in `F1`.
+- **MoreAccessories High-Slot Guard**: Added `PreExpandForCoordinateCard` even when partial load is disabled to prevent `IndexOutOfRangeException` on 20–100+ slot coordinate cards.
+- **Zero-Pollusion Byte-Stream Sex Sniffer**: Replaced `ChaFileControl` instantiation with direct byte-stream scanning for `0xA3 's' 'e' 'x'`.
+
+---
+
+## [0.9.0] - 2026-12-06
+
+### Added
+- **Built-In Native Win32 Drag-and-Drop (`DragDropManager.cs`)**: Standalone `WH_GETMESSAGE` + `WM_DROPFILES` drop engine supporting Character, Coordinate, Studio Scene (`Shift` to Import), and Pose cards in Maker & Studio.
+- **Zero-Copy Streaming Card Sniffer**: Walks PNG chunks directly to `IEND` to identify cards in `< 1 ms` (even 400 MB+ Studio scenes).
+- **Unified Coordinate Tab & True Append Mode**: Automatic hair-accessory protection and genuine `Replace / Append to Free Slots` mode with `MaterialEditor` slot remapping.
+- **Optional Hover Tooltips**: Dynamic bottom-bar hover descriptions (`F1 → ShowHoverTooltips`).
+- **Author & Package Identity**: Added `Starimline` assembly metadata and plugin GUID `com.starimline.partialload`.
+
+### Changed & Fixed
+- **Unified Maker & Studio Loading Pipeline**: Shared single-pass `LoadCharaFile` merge engine across Maker and Studio.
+- **Full `KK_MoreOutfits` Multi-Outfit Compatibility**: Expands/trims coordinates `7..N`, propagates hair accessories and `KSOX` overlays across all outfits, and prevents `BreastPhysicsController` `KeyNotFoundException` on extra outfits.
+
+---
+
+## [0.8.0] - 2026-12-05
+
+### Added
+- Deep character decoupling across `KKABMX`, `KSOX` (`TexType` split + `_TextureID_` remapping), `Clothes/Accessories`, and `MaterialEditor`, plus 5 smart presets and invert buttons.
+
+### Fixed
+- Pushup 1-frame coroutine race, non-UAR `CardWriteEvent` suppression, and compact dark UI layout.
+
+---
+
+## [0.7.0] - 2026-12-05
+
+### Changed
+- Modularized source into `src/*.cs` components; added Studio 1-level undo, `MoreAccessories` 20+ slot XML merging, `MaterialEditor` slot remapping, and cross-sex protection on `Info` loads.
+
+---
+
+## [0.5.0] - Early Development
+
+- Added Character Maker hooks (`LoadFileLimited` / `ChaFileCoordinate.LoadFile`), `KKABMX` face/body split, and `MoreAccessories` `showAccessory` capacity guard.
+
+---
+
+## [0.1.0] - Initial Prototype
+
+- Initial Studio partial loading prototype (`OCIChar.ChangeChara` & `OCIChar.LoadClothesFile` hooks) with hair-accessory slot lock.

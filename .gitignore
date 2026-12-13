@@ -1,0 +1,16 @@
+# Build outputs & release packaging
+/*.dll
+/*.pdb
+/release/
+/dist/
+/bin/
+/obj/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
+*.user
+*.suo
