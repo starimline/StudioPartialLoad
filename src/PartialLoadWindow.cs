@@ -1230,10 +1230,10 @@ namespace StudioPartialLoad
                         RefreshAllUI(false);
                     });
 
-                // 文字裁剪区（右侧为内置 [发饰] 标签预留 46px）
-                mainBtn.Label.horizontalOverflow = HorizontalWrapMode.Overflow;
+                // 严禁在滚动视口内嵌套 RectMask2D（Unity 5.6 中内层 RectMask2D 滚出视口时 validRect=false 且 Cull 漏判 m_ForceClip，
+                // 会导致子级 [发饰] 关闭 GPU 裁剪并飘出窗外）；改用 Text 原生 Wrap + Truncate 在右侧留白处单行截断
+                mainBtn.Label.horizontalOverflow = HorizontalWrapMode.Wrap;
                 mainBtn.Label.verticalOverflow = VerticalWrapMode.Truncate;
-                mainBtn.Go.AddComponent<RectMask2D>();
                 SetLabelPadding(mainBtn.Label, 7f, 46f);
 
                 mainBtn.Hover.HighlightKind = ContourHighlighter.TargetAccessory;
@@ -1503,14 +1503,13 @@ namespace StudioPartialLoad
 
                 if (isHair)
                 {
-                    row.HairBadge.gameObject.SetActive(true);
                     row.HairBadge.text = badgeText;
                     row.HairBadge.color = enabled ? (loadThis ? ColBadgeOn : ColBadgeOff) : ColBadgeDisabled;
                     SetLabelPadding(row.MainBtn.Label, 7f, 46f);
                 }
                 else
                 {
-                    row.HairBadge.gameObject.SetActive(false);
+                    row.HairBadge.text = "";
                     SetLabelPadding(row.MainBtn.Label, 7f, 8f);
                 }
 

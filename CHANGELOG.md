@@ -5,6 +5,13 @@ Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.9.x`) ahea
 
 ---
 
+## [0.9.11] - 2026-12-13
+
+### Fixed
+- **Accessory Slot `[Hair]` Badge Clipping Overflow**: Removed the nested `RectMask2D` inside each accessory slot button (using native `Text` `Wrap + Truncate` with right padding instead) and kept the `[Hair]` badge permanently active with dynamic text updates, fixing a Unity 5.6 `RectMask2D.PerformClipping` culling bug where off-screen `[Hair]` badges floated above the scroll viewport after Undo restored extra accessory slots.
+
+---
+
 ## [0.9.10] - 2026-12-12
 
 ### Fixed
