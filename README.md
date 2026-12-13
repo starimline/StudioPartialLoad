@@ -17,7 +17,7 @@ A fine-grained partial card loader and built-in drag-and-drop plugin for **Koika
 - **人物卡 19 项细分读取**：独立拆分基础形态、服装与饰品、皮肤/眼贴图（KSOX）、骨骼（ABMX / StateSync）与材质（MaterialEditor），内置「仅换脸 / 仅换身体 / 仅换体肤材质 / 仅换发 / 仅换装」5 大预设。
 - **服装卡 6 项读取与槽位管理**：一键换装保发饰、按 9 个服装部位与 20+ 饰品槽位精细控制，支持「覆盖 / 追加空槽」、悬停 3D 模型轮廓高亮、单槽瞬时移除与撤销。
 - **独立扁平 UI 与双语切换**：中/英双语界面，不干扰视角拖动，关闭总开关时半透明退让并直通游戏原版读取。
-- **内置拖拽与多插件兼容**：未安装 `DragAndDrop` 时自动接管拖卡（支持人物/服装/场景/姿势卡，按住 `Shift` 拖入导入场景），已安装时自动静默退让；兼容 `MoreAccessories`、`MoreOutfits`、`ABMX`、`MaterialEditor`（含 v5.0）、`OverlayMods`、`Pushup` 等常见插件。
+- **内置拖拽与多插件兼容**：未安装 [DragAndDrop](https://github.com/IllusionMods/DragAndDrop) 时自动接管拖卡（支持人物/服装/场景/姿势卡，按住 `Shift` 拖入导入场景），已安装时自动静默退让；兼容 `MoreAccessories`、`MoreOutfits`、`ABMX`、`MaterialEditor`（含 v5.0）、`OverlayMods`、`Pushup` 等常见插件。
 
 ![中文界面预览](docs/preview_cn.png)
 
@@ -82,7 +82,7 @@ Selectively load parts of Character or Coordinate cards in **CharaStudio** and *
 - **19-Option Character Partial Load**: Independently toggle base face/body/height/skin/hair/info, clothes & accessories, KSOX overlays, ABMX / StateSync bones, and MaterialEditor shaders, plus 5 one-click presets (`Face`, `Body`, `Skin Mat`, `Hair+Acc`, `Outfit`).
 - **6-Option Coordinate Load & Slot Manager**: Keep hair accessories automatically, pick from 9 clothing parts and 20+ accessory slots, switch between `Replace` and `Append`, hover for 3D model contour highlights, and remove or undo individual accessory slots instantly.
 - **Clean Flat UI (CN / EN)**: Non-intrusive panel that never interrupts camera drags; turns translucent when toggled OFF and passes loads directly through to the game.
-- **Built-In Drag-and-Drop & Plugin Compatibility**: Handles Character, Coordinate, Scene (`Shift` to import), and Pose drops automatically when standalone `DragAndDrop` is not installed, and yields silently when it is. Compatible with `MoreAccessories`, `MoreOutfits`, `ABMX`, `MaterialEditor` (including v5.0), `OverlayMods`, `Pushup`, and more.
+- **Built-In Drag-and-Drop & Plugin Compatibility**: Handles Character, Coordinate, Scene (`Shift` to import), and Pose drops automatically when standalone [DragAndDrop](https://github.com/IllusionMods/DragAndDrop) is not installed, and yields silently when it is. Compatible with `MoreAccessories`, `MoreOutfits`, `ABMX`, `MaterialEditor` (including v5.0), `OverlayMods`, `Pushup`, and more.
 
 ![English UI Preview](docs/preview_en.png)
 
@@ -151,6 +151,12 @@ powershell -ExecutionPolicy Bypass -File ".\build.ps1" -Target All -GameRoot "C:
 ```
 
 ---
+
+## Credits / 致谢与参考
+
+- **[DragAndDrop](https://github.com/IllusionMods/DragAndDrop)** by [Keelhauled](https://github.com/Keelhauled) & IllusionMods — built-in drag-and-drop workflow reference and automatic coexistence / 内置拖拽交互参考与共存设计。
+- **[IL_SliderHighlight](https://github.com/ManlyMarco/IL_SliderHighlight)** by [ManlyMarco](https://github.com/ManlyMarco) — 3D hover contour highlight integration / 悬停 3D 模型轮廓高亮集成与着色器复用。
+- **[KK_CoordinateLoadOption](https://github.com/jim60105/KK)** by [jim60105](https://github.com/jim60105) — partial coordinate loading inspiration / 服装卡局部读取设计参考。
 
 ## License
 
