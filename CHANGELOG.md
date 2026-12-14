@@ -1,7 +1,18 @@
 # Changelog
 
 All notable changes to **Studio Partial Load** (by **Starimline**) are documented in this file.  
-Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.10.x`) ahead of the `1.0.0` public release.
+Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.11.x`) ahead of the `1.0.0` public release.
+
+---
+
+## [0.11.0] - 2026-12-14
+
+### Added
+- **Custom Filter Presets (`PresetManager.cs`)**:
+  - Save and load custom checkbox presets as standalone, human-readable UTF-8 `.ini` files under `BepInEx\config\StudioPartialLoad\Presets\Chara\` (19 character options) and `Coord\` (6 coordinate options + 9 clothing parts + Replace/Append mode), directly shareable across KK and KKS.
+  - Supports Unicode preset names with automatic filename sanitization, auto-increment naming when left blank, exact active-preset matching highlight, one-click overwrite, folder rescan (`Sync`), and direct Explorer folder open.
+- **Dockable Floating Preset Manager Window (`PartialLoadWindow.cs`)**:
+  - Added a `Presets` (`预设管理`) toggle button in the main toolbar that opens a clean, single-layer UGUI side floating window smart-docked to the right (auto-flipping left near the screen edge), freely draggable by its title bar/body, synced with main window hide/OFF-state alpha, with 3-second double-click delete confirmation and `InputField` focus hotkey protection (`Ctrl+L`).
 
 ---
 

@@ -271,7 +271,7 @@ namespace StudioPartialLoad
         {
             try
             {
-                if (Plugin.ToggleKey.Value.IsDown()) PartialLoadWindow.ToggleOpen();
+                if (!PartialLoadWindow.IsTypingPresetName() && Plugin.ToggleKey.Value.IsDown()) PartialLoadWindow.ToggleOpen();
                 MoreAccessoriesCompat.TryPatchUI();
                 if (Plugin.Enabled.Value)
                 {

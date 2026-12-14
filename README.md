@@ -16,6 +16,7 @@ A fine-grained partial card loader and built-in drag-and-drop plugin for **Koika
 - **KK / KKS 双端支持**：独立适配 Koikatsu 与 Koikatsu Sunshine（含 HF Patch 全套插件），在 KKS 中可直接部分读取 KKS 卡与旧 KK 卡。
 - **人物卡 19 项细分读取**：独立拆分基础形态、服装与饰品、皮肤/眼贴图（KSOX）、骨骼（ABMX / StateSync）与材质（MaterialEditor），内置「仅换脸 / 仅换身体 / 仅换体肤材质 / 仅换发 / 仅换装」5 大预设。
 - **服装卡 6 项读取与槽位管理**：一键换装保发饰、按 9 个服装部位与 20+ 饰品槽位精细控制，支持「覆盖 / 追加空槽」、悬停 3D 模型轮廓高亮、单槽瞬时移除与撤销。
+- **自定义勾选预设**：支持将常用的人物卡（19 项）或服装卡（6 项 + 9 部位 + 覆盖/追加模式）组合保存为独立 `.ini` 配置文件（位于 `BepInEx\config\StudioPartialLoad\Presets\`），通过右侧独立浮窗一键读取、覆盖、删除与跨端分享（KK / KKS 通用）。
 - **独立扁平 UI 与双语切换**：中/英双语界面，不干扰视角拖动，关闭总开关时半透明退让并直通游戏原版读取。
 - **内置拖拽与多插件兼容**：未安装 [DragAndDrop](https://github.com/IllusionMods/DragAndDrop) 时自动接管拖卡（支持人物/服装/场景/姿势卡，按住 `Shift` 拖入导入场景），已安装时自动静默退让；兼容 `MoreAccessories`、`MoreOutfits`、`ABMX`、`MaterialEditor`（含 v5.0）、`OverlayMods`、`Pushup` 等常见插件。
 
@@ -81,6 +82,7 @@ Selectively load parts of Character or Coordinate cards in **CharaStudio** and *
 - **KK & KKS Dual Support**: Native builds for both Koikatsu and Koikatsu Sunshine (including full HF Patch compatibility), with seamless partial loading of both KKS and legacy KK cards in KKS.
 - **19-Option Character Partial Load**: Independently toggle base face/body/height/skin/hair/info, clothes & accessories, KSOX overlays, ABMX / StateSync bones, and MaterialEditor shaders, plus 5 one-click presets (`Face`, `Body`, `Skin Mat`, `Hair+Acc`, `Outfit`).
 - **6-Option Coordinate Load & Slot Manager**: Keep hair accessories automatically, pick from 9 clothing parts and 20+ accessory slots, switch between `Replace` and `Append`, hover for 3D model contour highlights, and remove or undo individual accessory slots instantly.
+- **Custom Filter Presets**: Save custom Character (19 options) or Coordinate (6 options + 9 parts + Replace/Append mode) selections as standalone `.ini` files (`BepInEx\config\StudioPartialLoad\Presets\`), with a dockable side preset manager for one-click apply, overwrite, delete, and KK/KKS sharing.
 - **Clean Flat UI (CN / EN)**: Non-intrusive panel that never interrupts camera drags; turns translucent when toggled OFF and passes loads directly through to the game.
 - **Built-In Drag-and-Drop & Plugin Compatibility**: Handles Character, Coordinate, Scene (`Shift` to import), and Pose drops automatically when standalone [DragAndDrop](https://github.com/IllusionMods/DragAndDrop) is not installed, and yields silently when it is. Compatible with `MoreAccessories`, `MoreOutfits`, `ABMX`, `MaterialEditor` (including v5.0), `OverlayMods`, `Pushup`, and more.
 

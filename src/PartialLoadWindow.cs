@@ -24,6 +24,15 @@ namespace StudioPartialLoad
         private const float MaxWinWidth = 1400f;
         private const float MinPanelHeight = 160f;
         private const float MaxPanelHeight = 560f;
+        private const float PresetWinWidth = 276f;
+        private const float PresetDockGap = 10f;
+        private const float PresetListHeight = 200f;
+
+        private static readonly Color ColInputBg = new Color(28f / 255f, 28f / 255f, 31f / 255f, 1f);
+        private static readonly Color ColInputBgOff = new Color(28f / 255f, 28f / 255f, 31f / 255f, 0.45f);
+        private static readonly Color ColInputBorder = new Color(92f / 255f, 96f / 255f, 108f / 255f, 1f);
+        private static readonly Color ColPresetActive = new Color(66f / 255f, 118f / 255f, 166f / 255f, 1f);
+        private static readonly Color ColPresetActiveHover = new Color(78f / 255f, 136f / 255f, 190f / 255f, 1f);
 
         // ===== 风格 B：极简灰底扁平配色（方案 B：开启 100% 全不透明 + 关闭单层统一半透明去饱和） =====
         // 开启态：全部底色 100% 不透明（alpha = 1.0f），绝不透出背后角色与坐标轴
@@ -129,8 +138,50 @@ namespace StudioPartialLoad
         private static GameObject _enableBorderGo;
         private static BtnRef _btnTabChara;
         private static BtnRef _btnTabCoord;
+        private static BtnRef _btnPresetsToggle;
         private static BtnRef _btnUndo;
         private static BtnRef _btnClose;
+
+        // 右侧独立预设管理浮窗（方案 C）
+        private sealed class PresetRowRef
+        {
+            public GameObject RowGo;
+            public BtnRef MainBtn;
+            public Text CountLabel;
+            public BtnRef OverwriteBtn;
+            public BtnRef DeleteBtn;
+            public int RowIndex;
+        }
+
+        private static bool _presetOpen;
+        private static bool _presetDetached;
+        private static float _presetWinX;
+        private static float _presetWinY;
+        private static string _presetDeleteConfirmPath;
+        private static float _presetDeleteConfirmUntil;
+        private static int _presetCacheTab = -1;
+        private static List<PresetManager.PresetEntry> _presetEntries = new List<PresetManager.PresetEntry>();
+
+        private static GameObject _presetWinGo;
+        private static RectTransform _presetWinRect;
+        private static Image _presetTitleBg;
+        private static Image _presetBodyBg;
+        private static Text _presetTitleText;
+        private static BtnRef _btnPresetClose;
+        private static Image _presetInputBg;
+        private static GameObject _presetInputBorderGo;
+        private static InputField _presetNameInput;
+        private static Text _presetInputText;
+        private static Text _presetInputPlaceholder;
+        private static BtnRef _btnPresetSave;
+        private static BtnRef _btnPresetRefresh;
+        private static BtnRef _btnPresetOpenDir;
+        private static Image _presetListBoxBg;
+        private static Image _presetScrollTrackBg;
+        private static Image _presetScrollThumbBg;
+        private static RectTransform _presetContentRect;
+        private static Text _presetEmptyText;
+        private static readonly List<PresetRowRef> _presetRows = new List<PresetRowRef>();
 
         // 人物卡页签控件
         private static GameObject _charaPanelGo;
@@ -348,7 +399,43 @@ namespace StudioPartialLoad
             }
         }
 
+        private sealed class PresetDragSurfaceHandler : MonoBehaviour, IBeginDragHandler, IDragHandler
+        {
+            private Vector2 _startPointer;
+            private Vector2 _startPos;
+            private bool _active;
+
+            public void OnBeginDrag(PointerEventData eventData)
+            {
+                if (eventData.button != PointerEventData.InputButton.Left || _presetWinRect == null) return;
+                GameObject pressGo = eventData.pointerPress;
+                if (pressGo != null && (pressGo.GetComponent<Button>() != null
+                    || pressGo.GetComponent<Scrollbar>() != null
+                    || pressGo.GetComponent<InputField>() != null
+                    || pressGo.GetComponentInParent<InputField>() != null))
+                    return;
+                _active = true;
+                _presetDetached = true;
+                _startPointer = eventData.position;
+                _startPos = new Vector2(_presetWinX, _presetWinY);
+            }
+
+            public void OnDrag(PointerEventData eventData)
+            {
+                if (!_active || _presetWinRect == null) return;
+                Vector2 delta = eventData.position - _startPointer;
+                _presetWinX = Mathf.Round(_startPos.x + delta.x);
+                _presetWinY = Mathf.Round(_startPos.y - delta.y);
+                ApplyPresetWindowRect();
+            }
+        }
+
         // ===== 外部公开入口 =====
+        internal static bool IsTypingPresetName()
+        {
+            return _open && _presetOpen && _presetNameInput != null && _presetNameInput.isFocused;
+        }
+
         internal static void ToggleOpen()
         {
             _open = !_open;
@@ -357,6 +444,7 @@ namespace StudioPartialLoad
                 EnsureBuilt();
                 if (_canvasGo != null) _canvasGo.SetActive(true);
                 InvalidateSlotCache();
+                if (_presetOpen) ReloadPresetCache();
                 RefreshAllUI(true);
             }
             else
@@ -364,6 +452,8 @@ namespace StudioPartialLoad
                 _activeHoverTip = "";
                 _hoveredTargetKind = ContourHighlighter.TargetNone;
                 _hoveredTargetIndex = -1;
+                _presetDeleteConfirmPath = null;
+                _presetDeleteConfirmUntil = 0f;
                 ContourHighlighter.Clear();
                 if (_canvasGo != null) _canvasGo.SetActive(false);
             }
@@ -387,16 +477,25 @@ namespace StudioPartialLoad
         internal static void Shutdown()
         {
             _open = false;
+            _presetOpen = false;
+            _presetDetached = false;
             _activeHoverTip = "";
             _hoveredTargetKind = ContourHighlighter.TargetNone;
             _hoveredTargetIndex = -1;
+            _presetDeleteConfirmPath = null;
+            _presetDeleteConfirmUntil = 0f;
             ContourHighlighter.Clear();
             if (_canvasGo != null)
             {
                 UnityEngine.Object.Destroy(_canvasGo);
                 _canvasGo = null;
                 _winRect = null;
+                _presetWinGo = null;
+                _presetWinRect = null;
+                _presetNameInput = null;
                 _slotRows.Clear();
+                _presetRows.Clear();
+                _presetEntries.Clear();
             }
         }
 
@@ -451,6 +550,14 @@ namespace StudioPartialLoad
             {
                 _clearConfirmUntil = 0f;
                 RefreshClearAllButtonVisual();
+            }
+
+            // 预设删除 3 秒二次确认超时自动还原
+            if (_presetDeleteConfirmUntil > 0f && Time.realtimeSinceStartup >= _presetDeleteConfirmUntil)
+            {
+                _presetDeleteConfirmUntil = 0f;
+                _presetDeleteConfirmPath = null;
+                RefreshPresetPanelVisual();
             }
 
             // 服装卡细分模式按 0.6s 节流同步角色饰品槽位变化
@@ -524,6 +631,30 @@ namespace StudioPartialLoad
                 _detailRowLayout.preferredHeight = ph;
                 _detailRowLayout.minHeight = ph;
             }
+            ApplyPresetWindowRect();
+        }
+
+        private static void ApplyPresetWindowRect()
+        {
+            if (_presetWinRect == null) return;
+            if (!_presetDetached)
+            {
+                float rightX = _winX + _winWidth + PresetDockGap;
+                if (rightX + PresetWinWidth <= Screen.width - 6f)
+                    _presetWinX = rightX;
+                else
+                    _presetWinX = _winX - PresetWinWidth - PresetDockGap;
+                _presetWinY = _winY;
+            }
+
+            float minX = Mathf.Round(-PresetWinWidth + 80f);
+            float maxX = Mathf.Round(Mathf.Max(0f, Screen.width - 80f));
+            float maxY = Mathf.Round(Mathf.Max(0f, Screen.height - 32f));
+            _presetWinX = Mathf.Round(Mathf.Clamp(_presetWinX, minX, maxX));
+            _presetWinY = Mathf.Round(Mathf.Clamp(_presetWinY, 0f, maxY));
+
+            _presetWinRect.sizeDelta = new Vector2(PresetWinWidth, _presetWinRect.sizeDelta.y);
+            _presetWinRect.anchoredPosition = new Vector2(_presetWinX, -_presetWinY);
         }
 
         private static void SaveBoundsToConfig()
@@ -625,6 +756,7 @@ namespace StudioPartialLoad
             BuildCharacterPanel(bodyGo.transform);
             BuildCoordinatePanel(bodyGo.transform);
             BuildFooterBar(bodyGo.transform);
+            BuildPresetFloatingWindow(_canvasGo.transform);
 
             ApplyWindowRect();
             _lastLang = IsEN() ? "EN" : "CN";
@@ -680,6 +812,26 @@ namespace StudioPartialLoad
                 });
 
             AddFlexSpacer(row.transform);
+
+            _btnPresetsToggle = CreateButton("BtnPresets", row.transform, "", 12, TextAnchor.MiddleCenter,
+                ColSmall, ColSmallHover, ColTextWhite, 74f, 26f, 0f,
+                "打开或收起右侧自定义预设管理窗口（保存/读取/覆盖/删除 .ini 预设）",
+                "Toggle custom preset manager window (save/load/overwrite/delete .ini presets)",
+                delegate
+                {
+                    _presetOpen = !_presetOpen;
+                    if (_presetOpen)
+                    {
+                        _presetDetached = false;
+                        ReloadPresetCache();
+                    }
+                    else
+                    {
+                        _presetDeleteConfirmPath = null;
+                        _presetDeleteConfirmUntil = 0f;
+                    }
+                    RefreshAllUI(false);
+                });
 
             _btnUndo = CreateButton("BtnUndo", row.transform, "", 12, TextAnchor.MiddleCenter,
                 ColWarn, ColWarnHover, ColTextWhite, 68f, 26f, 0f,
@@ -1328,6 +1480,11 @@ namespace StudioPartialLoad
                 enabled ? (tab == 1 ? ColTabOnHover : ColTabOffHover) : ColOffBtnHover,
                 enabled ? (tab == 1 ? ColTextWhite : ColTextMuted) : (tab == 1 ? ColTextOffStrong : ColTextOffMuted));
 
+            SetBtnVisual(_btnPresetsToggle, T(en, "预设管理", "Presets"),
+                enabled ? (_presetOpen ? ColTabOn : ColSmall) : (_presetOpen ? ColOffPillOn : ColOffBtn),
+                enabled ? (_presetOpen ? ColTabOnHover : ColSmallHover) : ColOffBtnHover,
+                enabled ? ColTextWhite : ColTextOffStrong);
+
             SetBtnVisual(_btnUndo, T(en, "↩ 撤销", "↩ Undo"),
                 enabled ? ColWarn : ColOffBtn,
                 enabled ? ColWarnHover : ColOffBtnHover,
@@ -1445,9 +1602,494 @@ namespace StudioPartialLoad
             }
 
             _lastStatusKey = "";
+            RefreshPresetPanelVisual();
             ApplyWindowRect();
             RefreshFooterNow();
             LayoutRebuilder.ForceRebuildLayoutImmediate(_winRect);
+            if (_presetOpen && _presetWinRect != null)
+                LayoutRebuilder.ForceRebuildLayoutImmediate(_presetWinRect);
+        }
+
+        // ===== 右侧独立预设管理浮窗（方案 C：纯代码 UGUI，单层 RectMask2D，智能贴靠 + 可拖拽） =====
+        private static void BuildPresetFloatingWindow(Transform canvasParent)
+        {
+            _presetWinGo = CreateRectObj("PresetWindowPanel", canvasParent);
+            _presetWinRect = _presetWinGo.GetComponent<RectTransform>();
+            _presetWinRect.anchorMin = new Vector2(0f, 1f);
+            _presetWinRect.anchorMax = new Vector2(0f, 1f);
+            _presetWinRect.pivot = new Vector2(0f, 1f);
+            _presetWinRect.sizeDelta = new Vector2(PresetWinWidth, 280f);
+
+            VerticalLayoutGroup winVlg = _presetWinGo.AddComponent<VerticalLayoutGroup>();
+            winVlg.padding = new RectOffset(0, 0, 0, 0);
+            winVlg.spacing = 0f;
+            winVlg.childAlignment = TextAnchor.UpperLeft;
+            winVlg.childControlWidth = true;
+            winVlg.childControlHeight = true;
+            winVlg.childForceExpandWidth = true;
+            winVlg.childForceExpandHeight = false;
+
+            ContentSizeFitter fitter = _presetWinGo.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            // 1) 副窗标题栏（可拖拽 + 右侧关闭 ×）
+            GameObject titleBar = CreateRectObj("PresetTitleBar", _presetWinGo.transform);
+            _presetTitleBg = titleBar.AddComponent<Image>();
+            _presetTitleBg.color = ColTitleBg;
+            _presetTitleBg.raycastTarget = true;
+            titleBar.AddComponent<PresetDragSurfaceHandler>();
+            AddFixedLayout(titleBar, -1f, 26f, 1f);
+
+            HorizontalLayoutGroup tHlg = titleBar.AddComponent<HorizontalLayoutGroup>();
+            tHlg.padding = new RectOffset(8, 4, 2, 2);
+            tHlg.spacing = 4f;
+            tHlg.childAlignment = TextAnchor.MiddleLeft;
+            tHlg.childControlWidth = true;
+            tHlg.childControlHeight = true;
+            tHlg.childForceExpandWidth = false;
+            tHlg.childForceExpandHeight = false;
+
+            GameObject titleTextGo = CreateRectObj("PresetTitleLabelWrap", titleBar.transform);
+            AddFixedLayout(titleTextGo, -1f, 22f, 1f);
+            _presetTitleText = CreateText("PresetTitleText", titleTextGo.transform, "", 12, ColTextWhite, TextAnchor.MiddleLeft);
+            _presetTitleText.raycastTarget = false;
+            StretchFull(_presetTitleText.rectTransform, 0f, 0f, 0f, 0f);
+
+            _btnPresetClose = CreateButton("BtnPresetClose", titleBar.transform, "×", 13, TextAnchor.MiddleCenter,
+                ColSmall, ColSmallHover, ColTextWhite, 22f, 22f, 0f,
+                "关闭预设管理浮窗",
+                "Close preset manager window",
+                delegate
+                {
+                    _presetOpen = false;
+                    _presetDeleteConfirmPath = null;
+                    _presetDeleteConfirmUntil = 0f;
+                    RefreshAllUI(false);
+                });
+
+            // 2) 副窗主底板（单层底色，可拖拽）
+            GameObject bodyGo = CreateRectObj("PresetBody", _presetWinGo.transform);
+            _presetBodyBg = bodyGo.AddComponent<Image>();
+            _presetBodyBg.color = ColWinBg;
+            _presetBodyBg.raycastTarget = true;
+            bodyGo.AddComponent<PresetDragSurfaceHandler>();
+
+            VerticalLayoutGroup bodyVlg = bodyGo.AddComponent<VerticalLayoutGroup>();
+            bodyVlg.padding = new RectOffset(8, 8, 8, 8);
+            bodyVlg.spacing = 6f;
+            bodyVlg.childAlignment = TextAnchor.UpperLeft;
+            bodyVlg.childControlWidth = true;
+            bodyVlg.childControlHeight = true;
+            bodyVlg.childForceExpandWidth = true;
+            bodyVlg.childForceExpandHeight = false;
+
+            // 输入框行
+            GameObject inpGo = CreateRectObj("PresetNameInput", bodyGo.transform);
+            AddFixedLayout(inpGo, -1f, 25f, 1f);
+            _presetInputBg = inpGo.AddComponent<Image>();
+            _presetInputBg.color = ColInputBg;
+            _presetInputBg.raycastTarget = true;
+            _presetInputBorderGo = CreateButtonBorderFrame(inpGo.transform, ColInputBorder);
+
+            _presetNameInput = inpGo.AddComponent<InputField>();
+            _presetNameInput.targetGraphic = _presetInputBg;
+            _presetNameInput.lineType = InputField.LineType.SingleLine;
+            _presetNameInput.characterLimit = 48;
+            _presetNameInput.caretColor = ColTextWhite;
+            _presetNameInput.selectionColor = new Color(71f / 255f, 123f / 255f, 184f / 255f, 0.45f);
+            Navigation noNav = new Navigation();
+            noNav.mode = Navigation.Mode.None;
+            _presetNameInput.navigation = noNav;
+
+            _presetInputPlaceholder = CreateText("Placeholder", inpGo.transform, "", 11, ColTextMuted, TextAnchor.MiddleLeft);
+            _presetInputPlaceholder.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _presetInputPlaceholder.verticalOverflow = VerticalWrapMode.Truncate;
+            _presetInputPlaceholder.raycastTarget = false;
+            StretchFull(_presetInputPlaceholder.rectTransform, 6f, 6f, 0f, 0f);
+
+            _presetInputText = CreateText("Text", inpGo.transform, "", 12, ColTextWhite, TextAnchor.MiddleLeft);
+            _presetInputText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            _presetInputText.verticalOverflow = VerticalWrapMode.Truncate;
+            _presetInputText.raycastTarget = false;
+            StretchFull(_presetInputText.rectTransform, 6f, 6f, 0f, 0f);
+
+            _presetNameInput.textComponent = _presetInputText;
+            _presetNameInput.placeholder = _presetInputPlaceholder;
+            _presetNameInput.onEndEdit.AddListener(delegate
+            {
+                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+                    HandleSavePresetClick();
+            });
+
+            // 操作按钮行：保存当前 + 刷新 + 打开目录
+            GameObject actionRow = CreateHRow("PresetActions", bodyGo.transform, 4f, 24f);
+            _btnPresetSave = CreateButton("BtnPresetSave", actionRow.transform, "", 12, TextAnchor.MiddleCenter,
+                ColEnableOn, ColEnableOnHover, ColTextWhite, -1f, 24f, 1.2f,
+                "将当前面板勾选保存为独立 .ini 预设文件（同名自动覆盖，留空自动命名）",
+                "Save current selections to a standalone .ini preset (auto-names if empty)",
+                delegate { HandleSavePresetClick(); });
+
+            _btnPresetRefresh = CreateButton("BtnPresetRefresh", actionRow.transform, "", 11, TextAnchor.MiddleCenter,
+                ColSmall, ColSmallHover, ColTextWhite, 44f, 24f, 0f,
+                "重新扫描预设文件夹（手动放进他人 .ini 后点此刷新）",
+                "Rescan preset folder for newly added .ini files",
+                delegate
+                {
+                    ReloadPresetCache();
+                    Loader.StatusMessage = IsEN()
+                        ? ("Refreshed presets (" + _presetEntries.Count + ").")
+                        : ("已刷新预设列表（共 " + _presetEntries.Count + " 项）。");
+                    RefreshAllUI(false);
+                });
+
+            _btnPresetOpenDir = CreateButton("BtnPresetOpenDir", actionRow.transform, "", 11, TextAnchor.MiddleCenter,
+                ColSmall, ColSmallHover, ColTextWhite, 68f, 24f, 0f,
+                "在资源管理器中打开预设文件夹，方便备份或分享 .ini 文件",
+                "Open preset folder in Explorer to back up or share .ini files",
+                delegate { PresetManager.OpenPresetFolder(Plugin.Tab != null && Plugin.Tab.Value == 1); });
+
+            // 预设列表滚动容器（单层 Viewport RectMask2D，绝不在行内嵌套 RectMask2D）
+            GameObject listBox = CreateRectObj("PresetListBox", bodyGo.transform);
+            _presetListBoxBg = listBox.AddComponent<Image>();
+            _presetListBoxBg.color = ColSubBg;
+            _presetListBoxBg.raycastTarget = true;
+            AddFixedLayout(listBox, -1f, PresetListHeight, 1f);
+
+            ScrollRect sr = listBox.AddComponent<ScrollRect>();
+            sr.horizontal = false;
+            sr.vertical = true;
+            sr.movementType = ScrollRect.MovementType.Clamped;
+            sr.inertia = false;
+            sr.scrollSensitivity = 26f;
+
+            GameObject vpGo = CreateRectObj("Viewport", listBox.transform);
+            RectTransform vpRect = vpGo.GetComponent<RectTransform>();
+            vpRect.anchorMin = Vector2.zero;
+            vpRect.anchorMax = Vector2.one;
+            vpRect.offsetMin = new Vector2(5f, 5f);
+            vpRect.offsetMax = new Vector2(-15f, -5f);
+            vpGo.AddComponent<RectMask2D>();
+            Image vpImg = vpGo.AddComponent<Image>();
+            vpImg.color = new Color(0f, 0f, 0f, 0f);
+            vpImg.raycastTarget = true;
+            sr.viewport = vpRect;
+
+            GameObject contentGo = CreateRectObj("Content", vpGo.transform);
+            _presetContentRect = contentGo.GetComponent<RectTransform>();
+            _presetContentRect.anchorMin = new Vector2(0f, 1f);
+            _presetContentRect.anchorMax = new Vector2(1f, 1f);
+            _presetContentRect.pivot = new Vector2(0.5f, 1f);
+            _presetContentRect.anchoredPosition = Vector2.zero;
+            _presetContentRect.sizeDelta = Vector2.zero;
+
+            VerticalLayoutGroup cVlg = contentGo.AddComponent<VerticalLayoutGroup>();
+            cVlg.padding = new RectOffset(0, 2, 0, 2);
+            cVlg.spacing = 4f;
+            cVlg.childAlignment = TextAnchor.UpperLeft;
+            cVlg.childControlWidth = true;
+            cVlg.childControlHeight = true;
+            cVlg.childForceExpandWidth = true;
+            cVlg.childForceExpandHeight = false;
+
+            ContentSizeFitter cFitter = contentGo.AddComponent<ContentSizeFitter>();
+            cFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            cFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            sr.content = _presetContentRect;
+
+            // 空列表提示文本
+            GameObject emptyWrap = CreateRectObj("PresetEmptyWrap", _presetContentRect);
+            AddFixedLayout(emptyWrap, -1f, 56f, 1f);
+            _presetEmptyText = CreateText("PresetEmptyText", emptyWrap.transform, "", 11, ColTextMuted, TextAnchor.MiddleCenter);
+            _presetEmptyText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _presetEmptyText.verticalOverflow = VerticalWrapMode.Overflow;
+            _presetEmptyText.raycastTarget = false;
+            StretchFull(_presetEmptyText.rectTransform, 6f, 6f, 4f, 4f);
+
+            // 垂直滚动条
+            GameObject sbGo = CreateRectObj("PresetScrollbar", listBox.transform);
+            RectTransform sbRect = sbGo.GetComponent<RectTransform>();
+            sbRect.anchorMin = new Vector2(1f, 0f);
+            sbRect.anchorMax = new Vector2(1f, 1f);
+            sbRect.pivot = new Vector2(1f, 0.5f);
+            sbRect.sizeDelta = new Vector2(8f, -10f);
+            sbRect.anchoredPosition = new Vector2(-4f, 0f);
+
+            _presetScrollTrackBg = sbGo.AddComponent<Image>();
+            _presetScrollTrackBg.color = ColScrollTrack;
+            _presetScrollTrackBg.raycastTarget = true;
+
+            GameObject slideArea = CreateRectObj("SlidingArea", sbGo.transform);
+            StretchFull(slideArea.GetComponent<RectTransform>(), 0f, 0f, 0f, 0f);
+
+            GameObject handleGo = CreateRectObj("Handle", slideArea.transform);
+            RectTransform handleRect = handleGo.GetComponent<RectTransform>();
+            StretchFull(handleRect, 0f, 0f, 0f, 0f);
+            _presetScrollThumbBg = handleGo.AddComponent<Image>();
+            _presetScrollThumbBg.color = ColScrollThumb;
+            _presetScrollThumbBg.raycastTarget = true;
+
+            Scrollbar sb = sbGo.AddComponent<Scrollbar>();
+            sb.direction = Scrollbar.Direction.BottomToTop;
+            sb.handleRect = handleRect;
+            sb.targetGraphic = _presetScrollThumbBg;
+            sb.navigation = noNav;
+            sr.verticalScrollbar = sb;
+            sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+
+            _presetWinGo.SetActive(false);
+        }
+
+        private static void ReloadPresetCache()
+        {
+            int tab = Plugin.Tab != null ? Plugin.Tab.Value : 0;
+            _presetCacheTab = tab;
+            _presetEntries = PresetManager.ListPresets(tab == 1);
+        }
+
+        private static void HandleSavePresetClick()
+        {
+            bool en = IsEN();
+            bool isCoord = Plugin.Tab != null && Plugin.Tab.Value == 1;
+            string rawName = _presetNameInput != null ? _presetNameInput.text : "";
+            string savedName;
+            string err;
+            if (PresetManager.SaveCurrentAsPreset(isCoord, rawName, en, out savedName, out err))
+            {
+                if (_presetNameInput != null) _presetNameInput.text = "";
+                _presetDeleteConfirmPath = null;
+                _presetDeleteConfirmUntil = 0f;
+                ReloadPresetCache();
+                Loader.StatusMessage = en
+                    ? ("Saved preset: " + savedName)
+                    : ("已保存预设: " + savedName);
+                RefreshAllUI(false);
+            }
+            else
+            {
+                Loader.StatusMessage = en
+                    ? ("Save preset failed: " + err)
+                    : ("保存预设失败: " + err);
+                RefreshFooterNow();
+            }
+        }
+
+        private static void EnsurePresetRowPool(int count)
+        {
+            while (_presetRows.Count < count)
+            {
+                int rowIdx = _presetRows.Count;
+                GameObject rowGo = CreateHRow("PresetRow_" + rowIdx, _presetContentRect, 4f, 24f);
+
+                BtnRef mainBtn = CreateButton("PresetItem_" + rowIdx, rowGo.transform, "", 12, TextAnchor.MiddleLeft,
+                    ColPillOff, ColPillOffHover, ColTextWhite, -1f, 24f, 1f,
+                    "点击一键应用此预设的全部勾选状态",
+                    "Click to apply this preset's selections",
+                    delegate
+                    {
+                        if (rowIdx < 0 || rowIdx >= _presetEntries.Count) return;
+                        PresetManager.PresetEntry entry = _presetEntries[rowIdx];
+                        PresetManager.ApplyPreset(entry);
+                        _presetDeleteConfirmPath = null;
+                        _presetDeleteConfirmUntil = 0f;
+                        Loader.StatusMessage = IsEN()
+                            ? ("Applied preset: " + entry.Name + " (" + entry.CountLabel + ")")
+                            : ("已应用预设: " + entry.Name + " (" + entry.CountLabel + ")");
+                        RefreshAllUI(false);
+                    });
+                mainBtn.Label.horizontalOverflow = HorizontalWrapMode.Wrap;
+                mainBtn.Label.verticalOverflow = VerticalWrapMode.Truncate;
+                SetLabelPadding(mainBtn.Label, 6f, 40f);
+
+                Text countLbl = CreateText("PresetCount", mainBtn.Go.transform, "", 10, ColTextMuted, TextAnchor.MiddleRight);
+                countLbl.raycastTarget = false;
+                RectTransform cntRt = countLbl.rectTransform;
+                cntRt.anchorMin = new Vector2(1f, 0f);
+                cntRt.anchorMax = new Vector2(1f, 1f);
+                cntRt.pivot = new Vector2(1f, 0.5f);
+                cntRt.sizeDelta = new Vector2(38f, 0f);
+                cntRt.anchoredPosition = new Vector2(-4f, 0f);
+
+                BtnRef owBtn = CreateButton("PresetOverwrite_" + rowIdx, rowGo.transform, "", 11, TextAnchor.MiddleCenter,
+                    ColSmall, ColSmallHover, ColTextWhite, 38f, 24f, 0f,
+                    "用当前面板勾选覆盖保存此预设",
+                    "Overwrite this preset with current selections",
+                    delegate
+                    {
+                        if (rowIdx < 0 || rowIdx >= _presetEntries.Count) return;
+                        PresetManager.PresetEntry entry = _presetEntries[rowIdx];
+                        string err;
+                        if (PresetManager.OverwritePreset(entry, out err))
+                        {
+                            _presetDeleteConfirmPath = null;
+                            _presetDeleteConfirmUntil = 0f;
+                            ReloadPresetCache();
+                            Loader.StatusMessage = IsEN()
+                                ? ("Overwrote preset: " + entry.Name)
+                                : ("已覆盖更新预设: " + entry.Name);
+                            RefreshAllUI(false);
+                        }
+                        else
+                        {
+                            Loader.StatusMessage = IsEN()
+                                ? ("Overwrite failed: " + err)
+                                : ("覆盖预设失败: " + err);
+                            RefreshFooterNow();
+                        }
+                    });
+
+                BtnRef delBtn = CreateButton("PresetDel_" + rowIdx, rowGo.transform, "×", 12, TextAnchor.MiddleCenter,
+                    ColRemove, ColRemoveHover, ColTextRemove, 24f, 24f, 0f,
+                    "删除此预设文件（3 秒内二次点击确认）",
+                    "Delete this preset file (click again within 3s to confirm)",
+                    delegate
+                    {
+                        if (rowIdx < 0 || rowIdx >= _presetEntries.Count) return;
+                        PresetManager.PresetEntry entry = _presetEntries[rowIdx];
+                        bool confirming = !string.IsNullOrEmpty(_presetDeleteConfirmPath)
+                            && string.Equals(_presetDeleteConfirmPath, entry.FilePath, StringComparison.OrdinalIgnoreCase)
+                            && Time.realtimeSinceStartup < _presetDeleteConfirmUntil;
+                        if (confirming)
+                        {
+                            _presetDeleteConfirmPath = null;
+                            _presetDeleteConfirmUntil = 0f;
+                            string err;
+                            if (PresetManager.DeletePreset(entry, out err))
+                            {
+                                ReloadPresetCache();
+                                Loader.StatusMessage = IsEN()
+                                    ? ("Deleted preset: " + entry.Name)
+                                    : ("已删除预设: " + entry.Name);
+                            }
+                            else
+                            {
+                                Loader.StatusMessage = IsEN()
+                                    ? ("Delete failed: " + err)
+                                    : ("删除预设失败: " + err);
+                            }
+                            RefreshAllUI(false);
+                        }
+                        else
+                        {
+                            _presetDeleteConfirmPath = entry.FilePath;
+                            _presetDeleteConfirmUntil = Time.realtimeSinceStartup + 3f;
+                            Loader.StatusMessage = IsEN()
+                                ? ("Click '?' within 3s to delete preset: " + entry.Name)
+                                : ("请在 3 秒内再次点击 “?” 确认删除预设: " + entry.Name);
+                            RefreshPresetPanelVisual();
+                            RefreshFooterNow();
+                        }
+                    });
+
+                PresetRowRef r = new PresetRowRef();
+                r.RowGo = rowGo;
+                r.MainBtn = mainBtn;
+                r.CountLabel = countLbl;
+                r.OverwriteBtn = owBtn;
+                r.DeleteBtn = delBtn;
+                r.RowIndex = rowIdx;
+                _presetRows.Add(r);
+            }
+
+            for (int i = 0; i < _presetRows.Count; i++)
+            {
+                bool active = i < count;
+                if (_presetRows[i].RowGo.activeSelf != active)
+                    _presetRows[i].RowGo.SetActive(active);
+            }
+        }
+
+        private static void RefreshPresetPanelVisual()
+        {
+            if (_presetWinGo == null) return;
+            if (!_presetOpen)
+            {
+                if (_presetWinGo.activeSelf) _presetWinGo.SetActive(false);
+                return;
+            }
+            if (!_presetWinGo.activeSelf) _presetWinGo.SetActive(true);
+
+            int tab = Plugin.Tab != null ? Plugin.Tab.Value : 0;
+            if (_presetCacheTab != tab)
+            {
+                _presetDeleteConfirmPath = null;
+                _presetDeleteConfirmUntil = 0f;
+                ReloadPresetCache();
+            }
+
+            bool en = IsEN();
+            bool enabled = Plugin.Enabled.Value;
+            Color smallBg = enabled ? ColSmall : ColOffBtn;
+            Color smallHover = enabled ? ColSmallHover : ColOffBtnHover;
+            Color smallTxt = enabled ? ColTextWhite : ColTextOffStrong;
+
+            if (_presetTitleBg != null) _presetTitleBg.color = enabled ? ColTitleBg : ColTitleBgOff;
+            if (_presetBodyBg != null) _presetBodyBg.color = enabled ? ColWinBg : ColWinBgOff;
+            if (_presetTitleText != null)
+            {
+                _presetTitleText.text = tab == 0
+                    ? T(en, "人物卡自定义预设", "Chara Presets")
+                    : T(en, "服装卡自定义预设", "Coord Presets");
+                _presetTitleText.color = enabled ? ColTextWhite : ColTextOffStrong;
+            }
+            SetBtnVisual(_btnPresetClose, "×", smallBg, smallHover, smallTxt);
+
+            if (_presetInputBg != null) _presetInputBg.color = enabled ? ColInputBg : ColInputBgOff;
+            if (_presetInputBorderGo != null) _presetInputBorderGo.SetActive(enabled);
+            if (_presetInputText != null) _presetInputText.color = enabled ? ColTextWhite : ColTextOffStrong;
+            if (_presetInputPlaceholder != null)
+            {
+                _presetInputPlaceholder.text = T(en, "输入预设名称...", "Preset name...");
+                _presetInputPlaceholder.color = enabled ? ColTextMuted : ColTextOffDim;
+            }
+
+            SetBtnVisual(_btnPresetSave, T(en, "+ 保存当前", "+ Save"),
+                enabled ? ColEnableOn : ColOffPillOn,
+                enabled ? ColEnableOnHover : ColOffBtnHover,
+                enabled ? ColTextWhite : ColTextOffStrong);
+            SetBtnVisual(_btnPresetRefresh, T(en, "刷新", "Sync"), smallBg, smallHover, smallTxt);
+            SetBtnVisual(_btnPresetOpenDir, T(en, "打开目录", "Folder"), smallBg, smallHover, smallTxt);
+
+            if (_presetListBoxBg != null) { _presetListBoxBg.enabled = enabled; _presetListBoxBg.color = ColSubBg; }
+            if (_presetScrollTrackBg != null) _presetScrollTrackBg.color = enabled ? ColScrollTrack : ColScrollTrackOff;
+            if (_presetScrollThumbBg != null) _presetScrollThumbBg.color = enabled ? ColScrollThumb : ColScrollThumbOff;
+
+            int count = _presetEntries != null ? _presetEntries.Count : 0;
+            if (_presetEmptyText != null && _presetEmptyText.transform.parent != null)
+            {
+                _presetEmptyText.transform.parent.gameObject.SetActive(count == 0);
+                _presetEmptyText.text = T(en,
+                    "暂无自定义预设\n调整勾选后输入名称点击保存",
+                    "No custom presets yet\nPick options and click Save");
+                _presetEmptyText.color = enabled ? ColTextMuted : ColTextOffDim;
+            }
+
+            EnsurePresetRowPool(count);
+            for (int i = 0; i < count; i++)
+            {
+                PresetManager.PresetEntry entry = _presetEntries[i];
+                PresetRowRef row = _presetRows[i];
+                bool matched = PresetManager.MatchesCurrent(entry);
+                string txt = (matched ? "✓ " : "  ") + entry.Name;
+
+                SetBtnVisual(row.MainBtn, txt,
+                    enabled ? (matched ? ColPresetActive : ColPillOff) : (matched ? ColOffPillOn : ColOffBtn),
+                    enabled ? (matched ? ColPresetActiveHover : ColPillOffHover) : ColOffBtnHover,
+                    enabled ? (matched ? ColTextWhite : ColTextWhite) : (matched ? ColTextOffStrong : ColTextOffMuted));
+
+                row.CountLabel.text = entry.CountLabel;
+                row.CountLabel.color = enabled ? (matched ? ColTextTip : ColTextMuted) : ColTextOffDim;
+
+                SetBtnVisual(row.OverwriteBtn, T(en, "覆盖", "Save"), smallBg, smallHover, smallTxt);
+
+                bool confirming = !string.IsNullOrEmpty(_presetDeleteConfirmPath)
+                    && string.Equals(_presetDeleteConfirmPath, entry.FilePath, StringComparison.OrdinalIgnoreCase)
+                    && Time.realtimeSinceStartup < _presetDeleteConfirmUntil;
+                SetBtnVisual(row.DeleteBtn, confirming ? "?" : "×",
+                    enabled ? (confirming ? ColDanger : ColRemove) : ColOffRemove,
+                    enabled ? (confirming ? ColDangerHover : ColRemoveHover) : ColOffRemove,
+                    enabled ? (confirming ? ColTextWhite : ColTextRemove) : ColTextOffDim);
+            }
         }
 
         private static void RefreshSlotRowsVisual(ChaControl active, int count)
