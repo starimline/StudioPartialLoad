@@ -5,6 +5,22 @@ Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.11.x`) ahe
 
 ---
 
+## [0.11.1] - 2026-12-25
+
+### Fixed
+- **Skirt Back-Lifting / Stale DBDE & DBE Contamination (`DynamicBoneDataMerger.cs`, `LoadersAndPatches.cs`)**:
+  - Added full domain-aware merging for `DynamicBoneDistributionEditor` (`org.njaecha.plugins.dbde`, `NormalEdits*` / `AccessoryEdits*`) and `DynamicBoneEditor` (`com.deathweasel.bepinex.dynamicboneeditor`, `AccessoryDynamicBoneData`) across Character and Coordinate loads in both Studio and Maker.
+  - Cleared stale live `DBDECharaController.DistributionEdits` / `DistributionEditsNotLoaded` entries (and stopped stale coroutines) immediately before character reloads and coordinate loads (including full-load passthrough and Undo), preventing `DBDEHooks.ChangeClothsBotPostfix -> ClothesChanged` from stamping the previous skirt's dynamic bone parameters (e.g. oversized `Radius` / rigid `Stiffness` on rear skirt bones `cf_j_sk_03/04/05_00`) onto newly loaded skirts.
+- **Skirt Physics Stabilizer Refactor (`SkirtPhysicsFixer.cs`)**:
+  - Removed `cf_d_sk_*` scale-to-one overwriting so vanilla `ShapeBodyInfoFemale` hip/waist/thigh scaling is never disrupted.
+  - Removed redundant full-list `cf_hit_*` collider re-injection (now prunes destroyed `null` references only and syncs `KK_Colliders`).
+  - Replaced the fixed 8+1 frame blind delay with lightweight 1-frame event-driven convergence (waiting only when `DBDECharaController.IsLoading == true`).
+
+### Changed
+- **Aligned KK / KKS Plugin Filenames**: Standardized the Koikatsu build output to `KK_StudioPartialLoad.dll` to match `KKS_StudioPartialLoad.dll` (when upgrading from `v0.11.0` or earlier on KK, remove the old `StudioPartialLoad.dll` from `BepInEx\plugins\`).
+
+---
+
 ## [0.11.0] - 2026-12-14
 
 ### Added

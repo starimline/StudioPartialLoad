@@ -8,24 +8,21 @@ using UnityEngine;
 namespace StudioPartialLoad
 {
     /// <summary>
-    /// v0.9.9 Studio 裙摆物理与骨骼两步式自愈器：
-    /// 根因：Studio 中 ChaControl.Reload 复用持久的 p_cf_body_bone，连续多次 ChangeChara / 换装（含全选直通）时，
-    /// 若 cf_j_sk_00_00..07_05 在 DynamicBone.Start()/SetupParticles() 或 DBDE ReSetup 执行瞬间仍残留上帧物理弯曲的
-    /// localPosition/localRotation，DynamicBone 会把弯曲姿态永久烘焙为 Particle.m_InitLocalPosition/m_InitLocalRotation，
-    /// 后续反复换卡逐次叠加向内塌陷穿模；同时 DBDE 在 Studio 中延迟多段协程收尾、KK_Colliders.ApplySkirtColliders()
-    /// 需到当帧 LateUpdate() 才生效、Performancer 开启 OptimiseDynamicBones 后不会自动重新模拟。
-    /// 策略（零每帧开销）：
-    /// - 阶段 0（服装实际重载当帧，早于新服装 DynamicBone.Start()）：当裙摆 FK 未开启时，把非 ABMX 控制的 cf_j_sk_* 恢复至原版纯净基准姿态；
-    /// - 阶段 1（等待 ≥8 帧且 DBDECharaController.IsLoading == false，上限 20 帧）分两帧执行：
-    ///   · 帧 N：刷新 skirtDynamic、清理非 ABMX 的 cf_d_sk_* 缩放、仅白名单（cf_hit_*/cm_hit_*）补齐原版碰撞体、同步裙摆 FK，并触发 KK_Colliders 同步；
-    ///   · yield return null（让 KK_Colliders.LateUpdate() 先完成腿部碰撞体与 FreezeAxis 恢复）；
-    ///   · 帧 N+1：仅对确实发生漂移或粒子表异常的裙摆（needsRebuild == true）执行纯净复位 + SetupParticles + UpdateParameters + ResetParticlesPosition + Performancer 唤醒，健康裙摆不强行归零重落。
+    /// v0.11.1 Studio 裙摆物理与骨骼轻量事件收敛器：
+    /// - 阶段 0（服装实际重载当帧，早于新服装 DynamicBone.Start()）：
+    ///   · 仅复位不受原版 ShapeBody 体型滑条驱动的裙摆关节骨 cf_j_sk_00_00..07_05（杜绝旧裙上帧物理弯曲姿态被新裙烘焙进初始旋转）；
+    ///   · 严禁篡改受原版 ShapeBodyInfoFemale（臀围/腰围/大腿滑条）直接驱动的父节点 cf_d_sk_* 缩放；
+    ///   · 立即同步 OCIChar.skirtDynamic 与 Studio 裙摆 FK 状态。
+    /// - 阶段 1（轻量事件驱动，取消固定 8+1 帧盲等）：
+    ///   · 等待 1 帧让新服装 DynamicBone.Start() 与 KK_Colliders.LateUpdate() 完成；
+    ///   · 仅当检测到 DBDECharaController.IsLoading == true 时等待其收尾（上限 20 帧）后再留 1 帧结算；
+    ///   · 仅清理 m_Colliders 中的已销毁 null 悬空引用（不再全量覆写碰撞体列表），触发 KK_Colliders 同步；
+    ///   · 仅对确实发生粒子表空或初始旋转漂移的裙摆重建并唤醒 Performancer，健康裙摆零干扰。
     /// </summary>
     internal static class SkirtPhysicsFixer
     {
         private static readonly Dictionary<int, Coroutine> _pendingByChar = new Dictionary<int, Coroutine>();
 
-        // 缓存反射句柄，避免每次修复重复反射
         private static bool _refInit;
         private static FieldInfo _dbParticlesField;
         private static FieldInfo _particleTransformField;
@@ -133,10 +130,6 @@ namespace StudioPartialLoad
             catch { return false; }
         }
 
-        /// <summary>
-        /// 阶段 0 + 调度阶段 1：在 ChangeChara / LoadClothesFile 结束当帧立即调用，
-        /// 先于新服装 DynamicBone.Start() 把裙摆关节骨复位到纯净基准，再调度两步式阶段 1 自愈。
-        /// </summary>
         internal static void OnAfterReload(OCIChar ch)
         {
             if (ch == null || ch.charInfo == null) return;
@@ -145,11 +138,17 @@ namespace StudioPartialLoad
             try
             {
                 EnsureReflection();
-                if (!IsSkirtFkEnabled(ch))
+                bool fkOn = IsSkirtFkEnabled(ch);
+                if (!fkOn)
                 {
+                    // 仅复位不受原版 ShapeBody 影响的 cf_j_sk_* 关节骨；绝不破坏 cf_d_sk_* 的臀腰体型缩放
                     ResetPristineSkirtJoints(ch.charInfo, null);
-                    ResetUncontrolledSkirtBoneScales(ch.charInfo);
                 }
+                if (ch.charInfo.objClothes != null)
+                {
+                    try { ch.skirtDynamic = AddObjectFemale.GetSkirtDynamic(ch.charInfo.objClothes); } catch { }
+                }
+                try { ch.ActiveFK(OIBoneInfo.BoneGroup.Skirt, fkOn, true); } catch { }
             }
             catch (Exception e)
             {
@@ -186,60 +185,64 @@ namespace StudioPartialLoad
         {
             EnsureReflection();
 
-            // 至少等待 8 帧，并轮询确认 DBDECharaController.IsLoading == false（上限 20 帧），
-            // 确保 DBDE.LoadData + ReSetupContinuer + ApplyCurrentDelayed 与 KKABMX 全部收尾
-            int waited = 0;
-            for (int f = 0; f < 8; f++)
+            // 仅等待 1 帧让新服装 DynamicBone.Start() 与 KK_Colliders.LateUpdate() 完成；
+            // 若检测到 DBDE 正在异步载入（IsLoading == true），再按事件等到加载收尾（上限 20 帧）
+            yield return null;
+            int waited = 1;
+            bool dbdeWasLoading = false;
+            while (waited < 20 && ch != null && ch.charInfo != null && IsDbdeLoading(ch.charInfo))
             {
+                dbdeWasLoading = true;
                 yield return null;
                 waited++;
             }
-            while (waited < 20 && ch != null && ch.charInfo != null && IsDbdeLoading(ch.charInfo))
+            if (dbdeWasLoading)
             {
+                // 给 DBDE ReSetupContinuer 留 1 帧完成 SetupParticles
                 yield return null;
                 waited++;
             }
 
             List<DynamicBone> skirtDbs = null;
-            int vanillaColCount = 0;
             bool skirtFkOn = false;
-
-            // 帧 N：刷新 skirtDynamic、清理非 ABMX 缩放、白名单补齐原版碰撞体、同步 FK，并触发 KK_Colliders 同步
             try
             {
-                skirtDbs = PrepareFrameN(ch, out vanillaColCount, out skirtFkOn);
+                skirtDbs = SyncAndCleanSkirts(ch, out skirtFkOn);
             }
             catch (Exception e)
             {
-                Plugin.Log.LogDebug("SkirtPhysicsFixer.PrepareFrameN: " + e.Message);
+                Plugin.Log.LogDebug("SkirtPhysicsFixer.SyncAndCleanSkirts: " + e.Message);
             }
 
             if (skirtDbs == null || skirtDbs.Count == 0 || skirtFkOn)
             {
                 _pendingByChar.Remove(key);
-                Plugin.Log.LogDebug("SkirtPhysicsFixer: waited=" + waited + "f skirts="
-                    + (skirtDbs != null ? skirtDbs.Count : 0) + " vanillaCol=" + vanillaColCount
-                    + (skirtFkOn ? " fk=ON" : " skipped"));
                 yield break;
             }
 
-            // 等待 1 帧，确保 KK_Colliders.LateUpdate() 先完成 LegColliders 同步与 cf_j_sk_00_00.m_FreezeAxis 恢复
-            yield return null;
+            // 若有 KK_Colliders 刚被触发同步，留 1 帧等其 LateUpdate 生效后再做只读健康检查
+            if (_collidersCtrlType != null && _collidersApplySkirtMethod != null)
+            {
+                yield return null;
+                waited++;
+            }
 
             _pendingByChar.Remove(key);
 
-            // 帧 N+1：仅对确实发生漂移或粒子表异常的裙摆执行重建唤醒，不无故强行归零健康裙摆
             try
             {
                 int rebuiltCount;
                 int healthyCount;
-                HealDriftedFrameN1(ch, skirtDbs, out rebuiltCount, out healthyCount);
-                Plugin.Log.LogDebug("SkirtPhysicsFixer: waited=" + waited + "f skirts=" + skirtDbs.Count
-                    + " rebuilt=" + rebuiltCount + " healthy=" + healthyCount + " vanillaCol=" + vanillaColCount);
+                HealDriftedOnly(ch, skirtDbs, out rebuiltCount, out healthyCount);
+                if (rebuiltCount > 0)
+                {
+                    Plugin.Log.LogDebug("SkirtPhysicsFixer: waited=" + waited + "f skirts=" + skirtDbs.Count
+                        + " rebuilt=" + rebuiltCount + " healthy=" + healthyCount);
+                }
             }
             catch (Exception e)
             {
-                Plugin.Log.LogDebug("SkirtPhysicsFixer.HealDriftedFrameN1: " + e.Message);
+                Plugin.Log.LogDebug("SkirtPhysicsFixer.HealDriftedOnly: " + e.Message);
             }
         }
 
@@ -253,9 +256,8 @@ namespace StudioPartialLoad
                 && ch.oiCharInfo.activeFK[6];
         }
 
-        private static List<DynamicBone> PrepareFrameN(OCIChar ch, out int vanillaColCount, out bool skirtFkOn)
+        private static List<DynamicBone> SyncAndCleanSkirts(OCIChar ch, out bool skirtFkOn)
         {
-            vanillaColCount = 0;
             skirtFkOn = false;
             if (ch == null || ch.charInfo == null) return null;
             ChaControl ctrl = ch.charInfo;
@@ -263,7 +265,6 @@ namespace StudioPartialLoad
 
             EnsureReflection();
 
-            // 1) 刷新 Studio OCIChar.skirtDynamic（补齐 HandleCoordinate 未同步的数组引用）
             DynamicBone[] studioSkirts = null;
             try
             {
@@ -272,40 +273,26 @@ namespace StudioPartialLoad
             }
             catch { }
 
-            // 2) 清理 p_cf_body_bone 上未被当前卡 KKABMX 控制的 cf_d_sk_* 残留缩放
-            ResetUncontrolledSkirtBoneScales(ctrl);
-
-            // 3) 收集当前服装上的全部裙摆 DynamicBone（含 Top 连衣裙与 Bot 下装裙摆）
             List<DynamicBone> skirtDbs = CollectSkirtDynamicBones(ctrl, studioSkirts);
-
-            // 4) 仅白名单重新绑定活体 p_cf_body_bone 的原版腿/臀 DynamicBoneCollider（cf_hit_* / cm_hit_*）
-            if (skirtDbs.Count > 0)
+            for (int i = 0; i < skirtDbs.Count; i++)
             {
-                List<DynamicBoneCollider> vanillaBodyColliders = CollectVanillaBodyColliders(ctrl.objBodyBone);
-                vanillaColCount = vanillaBodyColliders.Count;
-                for (int i = 0; i < skirtDbs.Count; i++)
+                DynamicBone db = skirtDbs[i];
+                if (db == null || db.m_Colliders == null) continue;
+                // 仅清理已销毁的 null 悬空引用，不覆盖原版 LoadCharaFbxDataAsync / KK_Colliders 的碰撞体配置
+                for (int c = db.m_Colliders.Count - 1; c >= 0; c--)
                 {
-                    DynamicBone db = skirtDbs[i];
-                    if (db == null) continue;
-                    RebindColliders(db, vanillaBodyColliders);
+                    if (db.m_Colliders[c] == null) db.m_Colliders.RemoveAt(c);
                 }
             }
 
-            // 5) 同步 Studio 裙摆 FK 开关
             skirtFkOn = IsSkirtFkEnabled(ch);
-            try
-            {
-                ch.ActiveFK(OIBoneInfo.BoneGroup.Skirt, skirtFkOn, true);
-            }
-            catch { }
+            try { ch.ActiveFK(OIBoneInfo.BoneGroup.Skirt, skirtFkOn, true); } catch { }
 
-            // 6) 通知 KK_Colliders 按当前角色自身开关重新同步腿部碰撞体（当帧 LateUpdate 生效）
             TriggerKkCollidersSkirtSync(ctrl);
-
             return skirtDbs;
         }
 
-        private static void HealDriftedFrameN1(OCIChar ch, List<DynamicBone> skirtDbs, out int rebuiltCount, out int healthyCount)
+        private static void HealDriftedOnly(OCIChar ch, List<DynamicBone> skirtDbs, out int rebuiltCount, out int healthyCount)
         {
             rebuiltCount = 0;
             healthyCount = 0;
@@ -322,8 +309,7 @@ namespace StudioPartialLoad
                 if (db == null) continue;
                 try
                 {
-                    bool needsRebuild = NeedsParticleRebuildOrDrifted(db, ctrl.sex, abmxCtrl, coordIdx);
-                    if (!needsRebuild)
+                    if (!NeedsParticleRebuildOrDrifted(db, ctrl.sex, abmxCtrl, coordIdx))
                     {
                         healthyCount++;
                         continue;
@@ -337,7 +323,6 @@ namespace StudioPartialLoad
                         _dbUpdateParametersMethod.Invoke(db, null);
                     db.ResetParticlesPosition();
 
-                    // 唤醒 Performancer（OptimiseDynamicBones=true 时仅 OnEnable 会重置 9 帧结算计数）
                     if (wasEnabled && db.gameObject.activeInHierarchy)
                     {
                         db.enabled = false;
@@ -357,11 +342,6 @@ namespace StudioPartialLoad
                 || name.IndexOf("skirt", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        /// <summary>
-        /// 校验女体原版 p_cf_body_bone 裙摆链关节 cf_j_sk_0[0-7]_0[0-5] 的精确基准局部坐标
-        /// （源自 abdata/chara/oo_base.unity3d；所有 cf_j_sk_XX_YY 基准旋转均为 Quaternion.identity、缩放为 Vector3.one，
-        /// 且不受原版 ShapeBody 体型滑条影响，体型滑条仅驱动父节点 cf_d_sk_XX_00）。
-        /// </summary>
         private static bool TryGetVanillaFemaleSkirtJointRestPos(string name, out Vector3 restPos)
         {
             restPos = Vector3.zero;
@@ -409,34 +389,6 @@ namespace StudioPartialLoad
                         if (Quaternion.Angle(tr.localRotation, Quaternion.identity) > 0.05f)
                             tr.localRotation = Quaternion.identity;
                     }
-                }
-            }
-            catch { }
-        }
-
-        private static void ResetUncontrolledSkirtBoneScales(ChaControl ctrl)
-        {
-            try
-            {
-                Component abmxCtrl = _abmxCtrlType != null ? ctrl.GetComponent(_abmxCtrlType) : null;
-                int coordIdx = ctrl.fileStatus != null ? ctrl.fileStatus.coordinateType : 0;
-
-                Transform[] bodyTransforms = ctrl.objBodyBone.GetComponentsInChildren<Transform>(true);
-                for (int i = 0; i < bodyTransforms.Length; i++)
-                {
-                    Transform tr = bodyTransforms[i];
-                    if (tr == null) continue;
-                    string bname = tr.name;
-                    if (string.IsNullOrEmpty(bname) || !bname.StartsWith("cf_d_sk_", StringComparison.Ordinal))
-                        continue;
-
-                    if ((tr.localScale - Vector3.one).sqrMagnitude <= 1e-6f)
-                        continue;
-
-                    if (HasActiveAbmxChannel(abmxCtrl, bname, coordIdx, 0))
-                        continue;
-
-                    tr.localScale = Vector3.one;
                 }
             }
             catch { }
@@ -491,7 +443,6 @@ namespace StudioPartialLoad
                 }
             }
 
-            // 连衣裙（objClothes[0]）与下装（objClothes[1]）上的裙摆 DynamicBone
             GameObject[] clothes = ctrl.objClothes;
             int maxIdx = Math.Min(2, clothes.Length);
             for (int ci = 0; ci < maxIdx; ci++)
@@ -509,47 +460,6 @@ namespace StudioPartialLoad
                 }
             }
             return list;
-        }
-
-        private static List<DynamicBoneCollider> CollectVanillaBodyColliders(GameObject objBodyBone)
-        {
-            List<DynamicBoneCollider> result = new List<DynamicBoneCollider>();
-            DynamicBoneCollider[] all = objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
-            if (all == null) return result;
-            for (int i = 0; i < all.Length; i++)
-            {
-                DynamicBoneCollider c = all[i];
-                if (c == null || c.gameObject == null) continue;
-                string cname = c.gameObject.name;
-                if (string.IsNullOrEmpty(cname)) continue;
-                // 仅白名单收集原版腿/臀碰撞体（cf_hit_* / cm_hit_*），杜绝误绑 BetterPenetration 等第三方碰撞体
-                if (!cname.StartsWith("cf_hit_", StringComparison.Ordinal)
-                    && !cname.StartsWith("cm_hit_", StringComparison.Ordinal))
-                    continue;
-                result.Add(c);
-            }
-            return result;
-        }
-
-        private static void RebindColliders(DynamicBone db, List<DynamicBoneCollider> bodyColliders)
-        {
-            if (db.m_Colliders == null)
-                db.m_Colliders = new List<DynamicBoneCollider>();
-
-            // 先清理已销毁的空引用
-            for (int i = db.m_Colliders.Count - 1; i >= 0; i--)
-            {
-                if (db.m_Colliders[i] == null) db.m_Colliders.RemoveAt(i);
-            }
-
-            if (bodyColliders == null || bodyColliders.Count == 0) return;
-            HashSet<DynamicBoneCollider> existing = new HashSet<DynamicBoneCollider>(db.m_Colliders);
-            for (int i = 0; i < bodyColliders.Count; i++)
-            {
-                DynamicBoneCollider c = bodyColliders[i];
-                if (c != null && existing.Add(c))
-                    db.m_Colliders.Add(c);
-            }
         }
 
         private static void TriggerKkCollidersSkirtSync(ChaControl ctrl)
@@ -575,7 +485,6 @@ namespace StudioPartialLoad
                     object p = particles[i];
                     if (p == null) return true;
                     Transform tr = _particleTransformField != null ? (_particleTransformField.GetValue(p) as Transform) : null;
-                    // 末梢虚拟粒子 m_Transform 为 null 属于正常情况，但根节点 [0] 必须非空
                     if (i == 0 && tr == null) return true;
                     if (tr == null || sex != 1) continue;
 

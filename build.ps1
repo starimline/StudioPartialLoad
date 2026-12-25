@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("KK", "KKS", "All")]
     [string]$Target = "KK",
     [string]$GameRoot = "",
@@ -39,7 +39,7 @@ function Build-KK([string]$root) {
     $compatFile = Join-Path $srcDir "Compat\GameCompat.KK.cs"
     if (-not (Test-Path $compatFile)) { throw "KK compat file not found: $compatFile" }
 
-    $out = Join-Path $PSScriptRoot "StudioPartialLoad.dll"
+    $out = Join-Path $PSScriptRoot "KK_StudioPartialLoad.dll"
     $refs = @(
         (Join-Path $root "BepInEx\core\BepInEx.dll"),
         (Join-Path $root "BepInEx\core\0Harmony.dll"),
@@ -67,7 +67,11 @@ function Build-KK([string]$root) {
         if ($running) {
             throw ("Game process is currently running (" + (($running | Select-Object -ExpandProperty ProcessName) -join ", ") + "). Close the game before -Install.")
         }
-        $dst = Join-Path $root "BepInEx\plugins\StudioPartialLoad.dll"
+        $dst = Join-Path $root "BepInEx\plugins\KK_StudioPartialLoad.dll"
+        $legacy = Join-Path $root "BepInEx\plugins\StudioPartialLoad.dll"
+        if (Test-Path $legacy) {
+            Write-Warning ("[KK] Legacy plugin file detected: " + $legacy + " — remove or move it out of BepInEx\plugins to avoid duplicate GUID conflict.")
+        }
         Copy-Item $out $dst -Force
         Write-Host ("[KK] Installed: " + $dst)
     }

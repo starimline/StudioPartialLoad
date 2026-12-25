@@ -66,7 +66,7 @@ A fine-grained partial card loader and built-in drag-and-drop plugin for **Koika
    - **Koikatsu (KK)**：BepInEx 5.x、[KKAPI](https://github.com/IllusionMods/IllusionModdingAPI)、[KK_BepisPlugins](https://github.com/IllusionMods/BepisPlugins)。
    - **Koikatsu Sunshine (KKS)**：BepInEx 5.x、[KKSAPI](https://github.com/IllusionMods/IllusionModdingAPI)、[KKS_BepisPlugins](https://github.com/IllusionMods/BepisPlugins)（HF Patch 已内置）。
 2. 从 [Releases](https://github.com/starimline/StudioPartialLoad/releases) 按游戏版本下载对应压缩包并解压至游戏根目录：
-   - KK：`KK_StudioPartialLoad_vX.Y.Z.zip`（含 `BepInEx\plugins\StudioPartialLoad.dll`）
+   - KK：`KK_StudioPartialLoad_vX.Y.Z.zip`（含 `BepInEx\plugins\KK_StudioPartialLoad.dll`；若从 `v0.11.0` 及更早版本升级，请先移除旧的 `StudioPartialLoad.dll` 以防同 GUID 冲突）
    - KKS：`KKS_StudioPartialLoad_vX.Y.Z.zip`（含 `BepInEx\plugins\KKS_StudioPartialLoad.dll`）
 3. 启动 **CharaStudio** 或 **Character Maker**，按 **`Ctrl + L`** 打开/隐藏面板，点击左上角开启总开关即可生效。
 4. 按 **`F1`** 可在 `Studio Partial Load` 中调整总开关、快捷键、界面语言（`CN` / `EN`）、底栏悬停提示与 3D 轮廓高亮。
@@ -132,7 +132,7 @@ Selectively load parts of Character or Coordinate cards in **CharaStudio** and *
    - **Koikatsu (KK)**: BepInEx 5.x, [KKAPI](https://github.com/IllusionMods/IllusionModdingAPI), and [KK_BepisPlugins](https://github.com/IllusionMods/BepisPlugins).
    - **Koikatsu Sunshine (KKS)**: BepInEx 5.x, [KKSAPI](https://github.com/IllusionMods/IllusionModdingAPI), and [KKS_BepisPlugins](https://github.com/IllusionMods/BepisPlugins) (included in HF Patch).
 2. Download the matching package from [Releases](https://github.com/starimline/StudioPartialLoad/releases) and extract it to your game root folder:
-   - KK: `KK_StudioPartialLoad_vX.Y.Z.zip` (`BepInEx\plugins\StudioPartialLoad.dll`)
+   - KK: `KK_StudioPartialLoad_vX.Y.Z.zip` (`BepInEx\plugins\KK_StudioPartialLoad.dll`; when upgrading from `v0.11.0` or earlier, remove the legacy `StudioPartialLoad.dll` to avoid duplicate GUID conflicts)
    - KKS: `KKS_StudioPartialLoad_vX.Y.Z.zip` (`BepInEx\plugins\KKS_StudioPartialLoad.dll`)
 3. Start **CharaStudio** or **Character Maker**, press **`Ctrl + L`** to toggle the window, and enable the master switch.
 4. Press **`F1`** to configure the hotkey, UI language (`CN` / `EN`), hover tooltips, and 3D contour highlighting.
@@ -142,7 +142,7 @@ Selectively load parts of Character or Coordinate cards in **CharaStudio** and *
 Requires Windows `.NET Framework 3.5` (for KK) and/or `.NET Framework 4.x` (for KKS) `csc.exe`:
 
 ```powershell
-# Build KK (outputs StudioPartialLoad.dll)
+# Build KK (outputs KK_StudioPartialLoad.dll)
 powershell -ExecutionPolicy Bypass -File ".\build.ps1" -Target KK -GameRoot "C:\Path\To\Koikatu"
 
 # Build KKS (outputs KKS_StudioPartialLoad.dll)

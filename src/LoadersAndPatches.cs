@@ -387,6 +387,7 @@ namespace StudioPartialLoad
             {
                 Plugin.Bypass = true;
                 LoadInProgress = true;
+                DynamicBoneDataMerger.ClearAllLiveDbdeBeforeCharaReload(ch != null ? ch.charInfo : null);
                 ch.ChangeChara(path);
                 SkirtPhysicsFixer.OnAfterReload(ch);
                 StatusMessage = "已撤销上次读取 (" + lbl + ")。";
@@ -591,6 +592,7 @@ namespace StudioPartialLoad
             if (pureNative)
             {
                 SaveUndoSnapshot(ch, "服装卡:" + Path.GetFileName(path));
+                DynamicBoneDataMerger.PruneLiveDbdeForFullCoordinateLoad(ctrl);
                 StatusMessage = "已完整读取服装卡: " + Path.GetFileName(path);
                 return true;
             }
@@ -609,8 +611,12 @@ namespace StudioPartialLoad
                 byte beforeShoes = ctrl.fileStatus.shoesType;
 
                 bool[] keptClothes = GetKeptKindsArray(!Plugin.KClothes, loadKinds);
+                bool effClothesAcc = !keepAllAcc && Plugin.KClothesAcc;
+                bool effHairAcc = !keepAllAcc && Plugin.KHairAcc;
                 HashSet<int> preKeptAcc = keepAllAcc ? null : AccessoryMerger.ComputeCoordinateKeptSlots(
                     beforeParts, Plugin.KClothesAcc, Plugin.KHairAcc, KeepSlots, KeepAllSlotsFlag, AppendMode);
+                DynamicBoneDataMerger.LiveCoordDbdeSnapshot beforeDbde = DynamicBoneDataMerger.SnapshotAndPruneLiveCoordinateDbde(
+                    ctrl, current, Plugin.KClothes, Plugin.KClothesBone, loadKinds, effClothesAcc, effHairAcc, preKeptAcc);
                 MaterialEditBridge.Set(ctrl, preKeptAcc, null, keepAllAcc, !Plugin.KClothes, keptClothes);
 
                 Plugin.Bypass = true;
@@ -636,9 +642,9 @@ namespace StudioPartialLoad
                 }
 
                 // 2) 合并饰品（服装饰品 / 头发饰品 独立控制 + 真正的追加到空槽模式）并通知 MaterialEditBridge 槽号重映射
+                Dictionary<int, int> remapped = null;
                 if (current.accessory != null)
                 {
-                    Dictionary<int, int> remapped;
                     current.accessory.parts = AccessoryMerger.MergeCoordinateAccessories(
                         beforeParts, current.accessory.parts, Plugin.KClothesAcc, Plugin.KHairAcc,
                         KeepSlots, KeepAllSlotsFlag, AppendMode, out remapped);
@@ -647,10 +653,13 @@ namespace StudioPartialLoad
 
                 MoreAccessoriesCompat.SyncArrays(ctrl);
 
-                // 3) 服装贴图 / 骨骼（身体骨骼 + 服装骨骼，含 ABMX 与 BonerStateSync）/ 发饰自定义(HAC) / 坐标级 Pushup
+                // 3) 服装贴图 / 骨骼（身体骨骼 + 服装骨骼，含 ABMX、BonerStateSync、DBDE/DBE）/ 发饰自定义(HAC) / 坐标级 Pushup
                 if (!Plugin.KClothesOverlays)
                     ExtendedSave.SetExtendedDataById(current, "KCOX", beforeKcox);
                 AbmxAndBustMerger.FilterCoordinateExtBones(current, beforeBones, Plugin.KBodyBone, Plugin.KClothesBone);
+                DynamicBoneDataMerger.FilterCoordinateDynamicBoneData(
+                    ctrl, current, beforeDbde, Plugin.KClothes, Plugin.KClothesBone, loadKinds,
+                    effClothesAcc, effHairAcc, preKeptAcc, remapped, true);
                 if (!Plugin.KHairAcc && !AppendMode)
                     ExtendedSave.SetExtendedDataById(current, ExtDataMerger.HairAccId, beforeHac);
                 AbmxAndBustMerger.MergeCoordinatePushup(current, beforePushup, !Plugin.KClothes, loadKinds);
@@ -764,6 +773,9 @@ namespace StudioPartialLoad
                 ctrl, before, src, Plugin.CFaceBone, Plugin.CBodyBone, Plugin.CClothesBone,
                 Plugin.CHair || Plugin.CHairAcc);
             AbmxAndBustMerger.MergeCharacterBonerStateSync(before, src, Plugin.CBodyBone, Plugin.CClothesBone);
+            DynamicBoneDataMerger.MergeCharacterDynamicBoneData(
+                before, src, Plugin.CClothes, Plugin.CClothesBone, Plugin.CBody, Plugin.CBodyBone,
+                Plugin.CHair, Plugin.CClothesAcc, Plugin.CHairAcc, finalCoordCount, accPlan);
             ExtDataMerger.MergeCharacterThirdPartyExtData(
                 ctrl, before, src, Plugin.CFace, Plugin.CBody, Plugin.CHair, Plugin.CClothes, Plugin.CClothesAcc, Plugin.CHairAcc,
                 Plugin.CFaceMat, Plugin.CEyeMat, Plugin.CBodyMat, null, false, accPlan);
@@ -892,10 +904,11 @@ namespace StudioPartialLoad
 
             if (!Plugin.AnyCharacterSelected()) { StatusMessage = "没有勾选任何人物卡项目，未读取。"; return false; }
 
-            // 全选 17 项始终零开销直通原生 ChangeChara（先留撤销快照并清 Pushup 协程）
+            // 全选 19 项始终零开销直通原生 ChangeChara（先留撤销快照并清理活体 DBDE 防 ClothesChanged 抢跑污染新裙）
             if (Plugin.AllCharacterSelected())
             {
                 SaveUndoSnapshot(ch, "人物卡:" + Path.GetFileName(path));
+                DynamicBoneDataMerger.ClearAllLiveDbdeBeforeCharaReload(ch.charInfo);
                 StatusMessage = "已完整读取人物卡: " + Path.GetFileName(path);
                 Plugin.Log.LogInfo("Character full-load passthrough (Studio): " + Path.GetFileName(path));
                 return true;
@@ -916,7 +929,11 @@ namespace StudioPartialLoad
                 SetUndoFromExistingFile(ch, beforePath, "人物卡:" + Path.GetFileName(path));
 
                 Plugin.Bypass = true;
-                try { ch.ChangeChara(filteredPath); }
+                try
+                {
+                    DynamicBoneDataMerger.ClearAllLiveDbdeBeforeCharaReload(ctrl);
+                    ch.ChangeChara(filteredPath);
+                }
                 catch (Exception e)
                 {
                     StatusMessage = "人物卡读取失败: " + e.Message;
@@ -1002,6 +1019,10 @@ namespace StudioPartialLoad
         private static ChaFileAccessory.PartsInfo[] _mcParts;
         private static PluginData _mcKcox;
         private static AbmxAndBustMerger.CoordBoneSnapshot _mcBones;
+        private static DynamicBoneDataMerger.LiveCoordDbdeSnapshot _mcDbde;
+        private static HashSet<int> _mcKeptAcc;
+        private static bool _mcEffClothesAcc;
+        private static bool _mcEffHairAcc;
         private static PluginData _mcPushup;
         private static PluginData _mcHac;
         private static byte _mcShoes;
@@ -1050,6 +1071,7 @@ namespace StudioPartialLoad
                 Plugin.Bypass = true;
                 try
                 {
+                    DynamicBoneDataMerger.ClearAllLiveDbdeBeforeCharaReload(ctrl);
                     GameCompat.CallLoadFileLimitedAll(target, filteredPath, origSex);
                 }
                 finally { Plugin.Bypass = false; }
@@ -1114,6 +1136,7 @@ namespace StudioPartialLoad
                 // 全选始终零开销直通原生 LoadFileLimited（完整触发 KKAPI ChaFileControl_LoadLimitedPostHook！）
                 if (Plugin.AllCharacterSelected())
                 {
+                    DynamicBoneDataMerger.ClearAllLiveDbdeBeforeCharaReload(ctrl);
                     face = true; body = true; hair = true; parameter = true; coordinate = true; extension = true;
                     StatusMessage = "已完整读取人物卡: " + Path.GetFileName(filename);
                     return true;
@@ -1145,10 +1168,11 @@ namespace StudioPartialLoad
                 bool[] loadKinds = GetLoadKindsArray();
                 bool allKinds = true;
                 for (int i = 0; i < loadKinds.Length; i++) if (!loadKinds[i]) allKinds = false;
-                // v4.4.0：Maker 服装卡全选且非追加/无保留槽时零开销直通原生读取
+                // v4.4.0：Maker 服装卡全选且非追加/无保留槽时零开销直通原生读取（同步清活体旧服装 DBDE）
                 if (Plugin.AllCoordinateMainSelected() && !KeepAllSlotsFlag
                     && !AppendMode && allKinds && KeepSlots.Count == 0)
                 {
+                    DynamicBoneDataMerger.PruneLiveDbdeForFullCoordinateLoad(ctrl);
                     return true;
                 }
 
@@ -1163,9 +1187,13 @@ namespace StudioPartialLoad
 
                 bool[] keptClothes = GetKeptKindsArray(!Plugin.KClothes, loadKinds);
                 bool keepAllAcc = KeepAllSlotsFlag || (!Plugin.KClothesAcc && !Plugin.KHairAcc);
-                HashSet<int> preKeptAcc = keepAllAcc ? null : AccessoryMerger.ComputeCoordinateKeptSlots(
+                _mcEffClothesAcc = !keepAllAcc && Plugin.KClothesAcc;
+                _mcEffHairAcc = !keepAllAcc && Plugin.KHairAcc;
+                _mcKeptAcc = keepAllAcc ? null : AccessoryMerger.ComputeCoordinateKeptSlots(
                     _mcParts, Plugin.KClothesAcc, Plugin.KHairAcc, KeepSlots, KeepAllSlotsFlag, AppendMode);
-                MaterialEditBridge.Set(ctrl, preKeptAcc, null, keepAllAcc, !Plugin.KClothes, keptClothes);
+                _mcDbde = DynamicBoneDataMerger.SnapshotAndPruneLiveCoordinateDbde(
+                    ctrl, __instance, Plugin.KClothes, Plugin.KClothesBone, loadKinds, _mcEffClothesAcc, _mcEffHairAcc, _mcKeptAcc);
+                MaterialEditBridge.Set(ctrl, _mcKeptAcc, null, keepAllAcc, !Plugin.KClothes, keptClothes);
                 _makerCoordActive = true;
             }
             catch (Exception e) { Plugin.Log.LogWarning("maker coord before: " + e.Message); }
@@ -1186,9 +1214,9 @@ namespace StudioPartialLoad
                 bool[] loadKinds = GetLoadKindsArray();
                 ClothesMerger.MergeClothes(__instance.clothes, _mcClothes, !Plugin.KClothes, loadKinds, ctrl, _mcShoes);
 
+                Dictionary<int, int> remapped = null;
                 if (__instance.accessory != null)
                 {
-                    Dictionary<int, int> remapped;
                     __instance.accessory.parts = AccessoryMerger.MergeCoordinateAccessories(
                         _mcParts, __instance.accessory.parts, Plugin.KClothesAcc, Plugin.KHairAcc,
                         KeepSlots, KeepAllSlotsFlag, AppendMode, out remapped);
@@ -1198,6 +1226,9 @@ namespace StudioPartialLoad
                 if (!Plugin.KClothesOverlays)
                     ExtendedSave.SetExtendedDataById(__instance, "KCOX", _mcKcox);
                 AbmxAndBustMerger.FilterCoordinateExtBones(__instance, _mcBones, Plugin.KBodyBone, Plugin.KClothesBone);
+                DynamicBoneDataMerger.FilterCoordinateDynamicBoneData(
+                    ctrl, __instance, _mcDbde, Plugin.KClothes, Plugin.KClothesBone, loadKinds,
+                    _mcEffClothesAcc, _mcEffHairAcc, _mcKeptAcc, remapped, false);
                 if (!Plugin.KHairAcc && !AppendMode)
                     ExtendedSave.SetExtendedDataById(__instance, ExtDataMerger.HairAccId, _mcHac);
                 AbmxAndBustMerger.MergeCoordinatePushup(__instance, _mcPushup, !Plugin.KClothes, loadKinds);
