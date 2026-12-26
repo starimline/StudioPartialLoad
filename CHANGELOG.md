@@ -5,6 +5,26 @@ Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.11.x`) ahe
 
 ---
 
+## [0.11.5] - 2026-12-26
+
+### Fixed
+- **Character Partial Load Dropping 20+ Slot `MoreAccessories` Items (`AccessoryMerger.cs`)**:
+  - Switched `MergeCharacterClothesAndAccessories` from a fixed `Math.Max(20, Math.Max(bLen, sLen))` array to a dynamically growing `List<ChaFileAccessory.PartsInfo>` with trailing empty-slot trimming (`>= 20`), preventing source accessories from being silently dropped when preserved hair accessories fill existing slots (e.g., 29 kept hair + 17 loaded outfit accessories now properly expands to 46 slots instead of truncating at 32).
+  - Replaced the separate XML merge path (which expected the legacy `index` attribute instead of `MoreAccessories 2.0`'s `type` attribute) with `MoreAccessoriesCompat.SyncCharacterMoreAccessoriesFromCoords`, regenerating `MoreAccessories v2` `ShowAccessories` (MessagePack `bool[]`) and a compatible `<accessorySet type="k">` XML directly from the authoritative merged `parts` array (zero slot drift, zero duplicate concatenation).
+
+---
+
+## [0.11.4] - 2026-12-26
+
+### Fixed
+- **Restored Native Coordinate Loading Chain (`LoadersAndPatches.cs`, `AccessoryMerger.cs`)**:
+  - Removed the detached off-screen `ChaFileCoordinate.LoadFile` bypass introduced in `v0.11.2` and restored native `OCIChar.LoadClothesFile` (Studio) / `ChaFileCoordinate.LoadFile` Prefix-Postfix-Finalizer (Maker) execution so third-party coordinate hooks (`KKPE`, `Sideloader/UAR`, `MaterialRouter`, `ChaAlphaMask`, `ClothingBlendShape`, `AdvancedLoader`, `DBDE`, etc.) and `ChaControl.ChangeAccessoryParent` always run properly.
+  - Preserved the zero-disk-write single-coordinate in-memory Undo snapshot, synchronous `KKABMX.BoneController.ApplyEffects()` restoration (without `NeedsFullRefresh = true`), unified `KKAPI.CharacterApi.OnCoordinateBeingLoaded` dispatch, `MaterialEditBridge` coordinate scoping with `SetTakenSrcAccSlots`, and `MergeCoordinateHac`.
+  - Added `AccessoryMerger.IsHeadParentKey` covering all 14 native `ChaAccessoryDefine.CheckPartsOfHead` keys (`hair`, `a_n_head*`, `a_n_face*`, `a_n_ear*`, `a_n_eye*`, `a_n_megane`, `a_n_nose`, `a_n_mouth`) so glasses/nose/mouth accessories are never leaked when hair/head accessories are unchecked.
+  - Trimmed trailing empty slots (`>= 20`) when merging coordinates in Replace mode so `showAccessory` shrinks cleanly when switching from high-slot cards to low-slot cards.
+
+---
+
 ## [0.11.2] - 2026-12-26
 
 ### Performance

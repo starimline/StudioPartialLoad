@@ -48,12 +48,14 @@ namespace StudioPartialLoad
             dst.partsOfHead = src.partsOfHead;
         }
 
-        internal static bool IsHairOrHead(ChaFileAccessory.PartsInfo p)
+        /// <summary>
+        /// 判断 parentKey 是否属于游戏原生 ChaAccessoryDefine.CheckPartsOfHead 范围（AccessoryParentKey 1..14）：
+        /// 含 hair / head / face / ear / eye / a_n_megane / a_n_nose / a_n_mouth。
+        /// 避免 v0.11.2 离屏读卡时因未经过 ChangeAccessoryParent 导致 partsOfHead==false 而漏判眼镜/鼻饰/口饰，
+        /// 并在下次读取时被活体 partsOfHead==true 反向永久锁死。
+        /// </summary>
+        internal static bool IsHeadParentKey(string key)
         {
-            if (IsEmptyAccessory(p)) return false;
-            if (p.type == 121) return true; // ao_hair (头发饰品)
-            if (p.partsOfHead) return true;
-            string key = p.parentKey;
             if (string.IsNullOrEmpty(key)) return false;
             string k = key.ToLowerInvariant();
             if (k.IndexOf("hair") >= 0) return true;
@@ -61,7 +63,18 @@ namespace StudioPartialLoad
             if (k.StartsWith("a_n_face")) return true;
             if (k.StartsWith("a_n_ear")) return true;
             if (k.StartsWith("a_n_eye")) return true;
+            if (k.StartsWith("a_n_megane")) return true;
+            if (k.StartsWith("a_n_nose")) return true;
+            if (k.StartsWith("a_n_mouth")) return true;
             return false;
+        }
+
+        internal static bool IsHairOrHead(ChaFileAccessory.PartsInfo p)
+        {
+            if (IsEmptyAccessory(p)) return false;
+            if (p.type == 121) return true; // ao_hair (头发饰品)
+            if (p.partsOfHead) return true;
+            return IsHeadParentKey(p.parentKey);
         }
 
         internal static bool IsEmptyAccessoryXml(XmlNode node)
@@ -78,14 +91,7 @@ namespace StudioPartialLoad
             XmlAttribute t = node.Attributes["type"];
             if (t != null && t.Value == "121") return true;
             XmlAttribute pk = node.Attributes["parentKey"];
-            if (pk == null || string.IsNullOrEmpty(pk.Value)) return false;
-            string k = pk.Value.ToLowerInvariant();
-            if (k.IndexOf("hair") >= 0) return true;
-            if (k.StartsWith("a_n_head")) return true;
-            if (k.StartsWith("a_n_face")) return true;
-            if (k.StartsWith("a_n_ear")) return true;
-            if (k.StartsWith("a_n_eye")) return true;
-            return false;
+            return IsHeadParentKey(pk != null ? pk.Value : null);
         }
 
         private static int FindFreeSlot(List<ChaFileAccessory.PartsInfo> result, HashSet<int> locks, HashSet<int> keep, int startIndex)
@@ -238,6 +244,15 @@ namespace StudioPartialLoad
                 }
             }
 
+            // 覆盖模式下裁掉尾部全空槽（最少保留 20 槽），避免前一套多槽服装卡残留空槽膨胀 showAccessory
+            if (!appendMode)
+            {
+                int lastNonEmpty = result.Count - 1;
+                while (lastNonEmpty >= 20 && IsEmptyAccessory(result[lastNonEmpty])) lastNonEmpty--;
+                if (lastNonEmpty + 1 < result.Count)
+                    result.RemoveRange(lastNonEmpty + 1, result.Count - (lastNonEmpty + 1));
+            }
+
             return result.ToArray();
         }
 
@@ -386,8 +401,8 @@ namespace StudioPartialLoad
                 int sLen = sParts != null ? sParts.Length : 0;
                 int len = Math.Max(20, Math.Max(bLen, sLen));
 
-                ChaFileAccessory.PartsInfo[] merged = new ChaFileAccessory.PartsInfo[len];
-                for (int i = 0; i < len; i++) merged[i] = new ChaFileAccessory.PartsInfo();
+                List<ChaFileAccessory.PartsInfo> merged = new List<ChaFileAccessory.PartsInfo>(len + 16);
+                for (int i = 0; i < len; i++) merged.Add(new ChaFileAccessory.PartsInfo());
 
                 HashSet<int> keptSet = plan.GetBeforeKept(k);
                 HashSet<int> takenSet = plan.GetSrcTaken(k);
@@ -398,7 +413,7 @@ namespace StudioPartialLoad
                 if (sFromClone && takeHairAcc) plan.SrcHairCloneSource[k] = srcHairTpl;
 
                 // 先放保留的 before 饰品（原地不动；若是扩容出的新套装 k>=bCount，仅克隆保留的发饰）
-                for (int i = 0; i < bLen && i < len; i++)
+                for (int i = 0; i < bLen && i < merged.Count; i++)
                 {
                     ChaFileAccessory.PartsInfo p = bParts[i];
                     if (IsEmptyAccessory(p)) continue;
@@ -414,9 +429,9 @@ namespace StudioPartialLoad
                     }
                 }
 
-                // 再放需要从 src 取入的饰品（优先原位，撞槽顺位找空槽；若 k>=sCount 仅传播新卡发饰）
+                // 再放需要从 src 取入的饰品（优先原位，撞槽顺位找空槽；若空槽不足则自动扩容，绝不丢槽）
                 List<int> deferredSrc = new List<int>();
-                for (int i = 0; i < sLen && i < len; i++)
+                for (int i = 0; i < sLen; i++)
                 {
                     ChaFileAccessory.PartsInfo p = sParts[i];
                     if (IsEmptyAccessory(p)) continue;
@@ -426,7 +441,7 @@ namespace StudioPartialLoad
                         || (!isHair && takeClothesAcc);
                     if (!takeThis) continue;
                     takenSet.Add(i);
-                    if (IsEmptyAccessory(merged[i]) && !keptSet.Contains(i))
+                    if (i < merged.Count && IsEmptyAccessory(merged[i]) && !keptSet.Contains(i))
                     {
                         merged[i] = p;
                     }
@@ -440,29 +455,36 @@ namespace StudioPartialLoad
                 {
                     int oldSlot = deferredSrc[d];
                     int free = -1;
-                    for (int j = oldSlot + 1; j < len; j++)
+                    for (int j = oldSlot + 1; j < merged.Count; j++)
                         if (IsEmptyAccessory(merged[j]) && !keptSet.Contains(j)) { free = j; break; }
                     if (free < 0)
-                        for (int j = 0; j < oldSlot && j < len; j++)
+                        for (int j = 0; j < oldSlot && j < merged.Count; j++)
                             if (IsEmptyAccessory(merged[j]) && !keptSet.Contains(j)) { free = j; break; }
-                    if (free >= 0)
+                    if (free < 0)
                     {
-                        merged[free] = sParts[oldSlot];
-                        remap[oldSlot] = free;
+                        merged.Add(new ChaFileAccessory.PartsInfo());
+                        free = merged.Count - 1;
                     }
+                    merged[free] = sParts[oldSlot];
+                    if (free != oldSlot) remap[oldSlot] = free;
                 }
 
+                // 裁掉尾部全空槽（最少保留 20 槽）
+                int lastNonEmpty = merged.Count - 1;
+                while (lastNonEmpty >= 20 && IsEmptyAccessory(merged[lastNonEmpty])) lastNonEmpty--;
+                if (lastNonEmpty + 1 < merged.Count)
+                    merged.RemoveRange(lastNonEmpty + 1, merged.Count - (lastNonEmpty + 1));
+
                 if (baseCoord.accessory == null) baseCoord.accessory = new ChaFileAccessory();
-                baseCoord.accessory.parts = merged;
+                baseCoord.accessory.parts = merged.ToArray();
                 outCoords[k] = baseCoord;
             }
 
             before.coordinate = outCoords;
 
-            // 5) 同步按相同规则分离合并 moreAccessories XML (20+ 槽，覆盖 0..targetCount-1 含 MoreOutfits)
-            MoreAccessoriesCompat.SplitMergeCharacterMoreAccessories(
-                before, src, targetCount, bCount, sCount, beforeHairTpl, srcHairTpl,
-                takeClothesAcc, takeHairAcc, activeCoordIdx, manualLocks, replaceMode, plan);
+            // 5) 根据权威合并后的 outCoords[k].accessory.parts[20..] 同步生成 moreAccessories v2（ShowAccessories + additionalAccessories XML），
+            //    彻底避免 parts 与 XML 双份独立合并脱节、撞槽扩容丢槽及 version==2 读卡重复叠加。
+            MoreAccessoriesCompat.SyncCharacterMoreAccessoriesFromCoords(before, src);
 
             return plan;
         }
@@ -598,157 +620,144 @@ namespace StudioPartialLoad
             }
         }
 
-        /// <summary>v0.9.0：按“服装饰品 / 头发饰品”分离合并全部服装槽（含 MoreOutfits 7..N）的 moreAccessories XML (20+ 槽) 并记录槽号重映射。</summary>
-        internal static void SplitMergeCharacterMoreAccessories(
-            ChaFileControl before,
-            ChaFileControl src,
-            int targetCount,
-            int origBeforeCount,
-            int origSrcCount,
-            int beforeHairTpl,
-            int srcHairTpl,
-            bool takeClothesAcc,
-            bool takeHairAcc,
-            int activeCoordIdx,
-            HashSet<int> manualLocks,
-            bool replaceMode,
-            AccessoryMerger.CharacterAccMergePlan plan)
+        /// <summary>
+        /// v0.11.5：根据已完成自动扩容合并的 before.coordinate[k].accessory.parts（唯一权威数据源）
+        /// 重建 MoreAccessories 2.0 ExtendedData（version=2, ShowAccessories + 兼容 XML additionalAccessories），
+        /// 保证 MoreAccessories 2.0 读取时 showAccessory 精确覆盖全部 20+ 槽且零重复追加。
+        /// </summary>
+        internal static void SyncCharacterMoreAccessoriesFromCoords(ChaFileControl before, ChaFileControl src)
         {
             try
             {
-                PluginData beforeData = ExtendedSave.GetExtendedDataById(before, "moreAccessories");
-                PluginData srcData = ExtendedSave.GetExtendedDataById(src, "moreAccessories");
-                XmlDocument beforeDoc = ParseMoreAccXml(beforeData);
-                XmlDocument srcDoc = ParseMoreAccXml(srcData);
-                if (beforeDoc == null && srcDoc == null) return;
-
-                XmlDocument outDoc = new XmlDocument();
-                XmlElement root = outDoc.CreateElement("additionalAccessories");
-                outDoc.AppendChild(root);
-
-                bool hasManualLocks = !replaceMode && manualLocks != null && manualLocks.Count > 0;
-
-                for (int k = 0; k < targetCount; k++)
+                if (before == null || before.coordinate == null) return;
+                int maxLen = 20;
+                for (int k = 0; k < before.coordinate.Length; k++)
                 {
-                    bool bFromClone = (k >= origBeforeCount);
-                    bool sFromClone = (k >= origSrcCount);
-                    XmlNode bSet = FindCoordSetNode(beforeDoc, bFromClone ? beforeHairTpl : k);
-                    XmlNode sSet = FindCoordSetNode(srcDoc, sFromClone ? srcHairTpl : k);
-                    List<XmlNode> bNodes = new List<XmlNode>();
-                    if (bSet != null)
-                        foreach (XmlNode n in bSet.ChildNodes)
-                            if (n.NodeType == XmlNodeType.Element) bNodes.Add(n);
-                    List<XmlNode> sNodes = new List<XmlNode>();
-                    if (sSet != null)
-                        foreach (XmlNode n in sSet.ChildNodes)
-                            if (n.NodeType == XmlNodeType.Element) sNodes.Add(n);
-
-                    if (bNodes.Count == 0 && sNodes.Count == 0) continue;
-
-                    int maxExtra = Math.Max(bNodes.Count, sNodes.Count);
-                    List<XmlNode> merged = new List<XmlNode>(maxExtra + 8);
-                    for (int e = 0; e < maxExtra; e++) merged.Add(null);
-
-                    HashSet<int> keptSet = plan.GetBeforeKept(k);
-                    HashSet<int> takenSet = plan.GetSrcTaken(k);
-                    Dictionary<int, int> remap = plan.GetSrcRemap(k);
-                    bool locksApply = hasManualLocks && k == activeCoordIdx;
-
-                    // 先放 before 保留的 20+ 槽（原地不动；扩容新套仅克隆发饰）
-                    for (int e = 0; e < bNodes.Count; e++)
-                    {
-                        XmlNode n = bNodes[e];
-                        if (AccessoryMerger.IsEmptyAccessoryXml(n)) continue;
-                        int slot = 20 + e;
-                        bool isHair = AccessoryMerger.IsHairOrHeadXml(n);
-                        if (bFromClone && !isHair) continue;
-                        bool keepThis = (locksApply && manualLocks.Contains(slot))
-                            || (isHair && !takeHairAcc)
-                            || (!isHair && !takeClothesAcc);
-                        if (keepThis)
-                        {
-                            merged[e] = outDoc.ImportNode(n, true);
-                            keptSet.Add(slot);
-                        }
-                    }
-
-                    // 再放 src 取入的 20+ 槽（优先原位，撞槽顺位或尾部扩容；k>=origSrcCount 仅传播发饰）
-                    List<int> deferred = new List<int>();
-                    for (int e = 0; e < sNodes.Count; e++)
-                    {
-                        XmlNode n = sNodes[e];
-                        if (AccessoryMerger.IsEmptyAccessoryXml(n)) continue;
-                        int slot = 20 + e;
-                        bool isHair = AccessoryMerger.IsHairOrHeadXml(n);
-                        if (sFromClone && !isHair) continue;
-                        bool takeThis = (isHair && takeHairAcc && !locksApply)
-                            || (!isHair && takeClothesAcc);
-                        if (!takeThis) continue;
-                        takenSet.Add(slot);
-                        if (e < merged.Count && merged[e] == null && !keptSet.Contains(slot))
-                        {
-                            merged[e] = outDoc.ImportNode(n, true);
-                        }
-                        else
-                        {
-                            deferred.Add(e);
-                        }
-                    }
-
-                    for (int d = 0; d < deferred.Count; d++)
-                    {
-                        int srcE = deferred[d];
-                        int freeE = -1;
-                        for (int j = srcE + 1; j < merged.Count; j++)
-                            if (merged[j] == null && !keptSet.Contains(20 + j)) { freeE = j; break; }
-                        if (freeE < 0)
-                            for (int j = 0; j < srcE && j < merged.Count; j++)
-                                if (merged[j] == null && !keptSet.Contains(20 + j)) { freeE = j; break; }
-                        if (freeE < 0)
-                        {
-                            freeE = merged.Count;
-                            merged.Add(null);
-                        }
-                        merged[freeE] = outDoc.ImportNode(sNodes[srcE], true);
-                        remap[20 + srcE] = 20 + freeE;
-                    }
-
-                    // 裁掉尾部全空节点
-                    int lastNonEmpty = merged.Count - 1;
-                    while (lastNonEmpty >= 0 && merged[lastNonEmpty] == null) lastNonEmpty--;
-                    if (lastNonEmpty < 0) continue;
-
-                    XmlElement setEl = outDoc.CreateElement("accessorySet");
-                    setEl.SetAttribute("index", k.ToString());
-                    for (int e = 0; e <= lastNonEmpty; e++)
-                    {
-                        if (merged[e] != null) setEl.AppendChild(merged[e]);
-                        else
-                        {
-                            XmlElement emptyAcc = outDoc.CreateElement("accessory");
-                            emptyAcc.SetAttribute("type", "120");
-                            setEl.AppendChild(emptyAcc);
-                        }
-                    }
-                    root.AppendChild(setEl);
+                    ChaFileCoordinate c = before.coordinate[k];
+                    if (c == null || c.accessory == null || c.accessory.parts == null) continue;
+                    if (c.accessory.parts.Length > maxLen) maxLen = c.accessory.parts.Length;
                 }
 
-                if (root.ChildNodes.Count == 0)
+                int extraCount = maxLen - 20;
+                if (extraCount <= 0)
                 {
                     ExtendedSave.SetExtendedDataById(before, "moreAccessories", null);
                     return;
                 }
 
+                // 规范化 before.status.showAccessory 为 20 个，多余部分写入 ShowAccessories（供 OnActualCharaLoad Concat）
+                bool[] oldShow = before.status != null ? before.status.showAccessory : null;
+                bool[] baseShow = new bool[20];
+                for (int i = 0; i < 20; i++)
+                    baseShow[i] = (oldShow == null || i >= oldShow.Length) ? true : oldShow[i];
+                if (before.status != null) before.status.showAccessory = baseShow;
+
+                bool[] extraShow = new bool[extraCount];
+                for (int i = 0; i < extraCount; i++) extraShow[i] = true;
+
+                // 生成兼容 XML（供外部工具/旧版查看；version=2 下 MoreAccessories 2.0 不会重复 Concat）
+                PluginData beforeData = ExtendedSave.GetExtendedDataById(before, "moreAccessories");
+                PluginData srcData = src != null ? ExtendedSave.GetExtendedDataById(src, "moreAccessories") : null;
+                XmlDocument beforeDoc = ParseMoreAccXml(beforeData);
+                XmlDocument srcDoc = ParseMoreAccXml(srcData);
+
+                XmlDocument outDoc = new XmlDocument();
+                XmlElement root = outDoc.CreateElement("additionalAccessories");
+                root.SetAttribute("version", DetectMoreAccVersion(srcDoc, beforeDoc));
+                outDoc.AppendChild(root);
+
+                System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+                for (int k = 0; k < before.coordinate.Length; k++)
+                {
+                    ChaFileCoordinate c = before.coordinate[k];
+                    ChaFileAccessory.PartsInfo[] parts = (c != null && c.accessory != null) ? c.accessory.parts : null;
+                    if (parts == null || parts.Length <= 20) continue;
+
+                    XmlElement setEl = outDoc.CreateElement("accessorySet");
+                    setEl.SetAttribute("type", k.ToString());
+                    for (int i = 20; i < parts.Length; i++)
+                    {
+                        ChaFileAccessory.PartsInfo p = parts[i];
+                        XmlElement accEl = outDoc.CreateElement("accessory");
+                        if (AccessoryMerger.IsEmptyAccessory(p))
+                        {
+                            accEl.SetAttribute("type", "120");
+                        }
+                        else
+                        {
+                            accEl.SetAttribute("type", p.type.ToString());
+                            accEl.SetAttribute("id", p.id.ToString());
+                            accEl.SetAttribute("parentKey", p.parentKey ?? string.Empty);
+                            if (p.addMove != null)
+                            {
+                                for (int a = 0; a < 2 && a < p.addMove.GetLength(0); a++)
+                                {
+                                    for (int b = 0; b < 3 && b < p.addMove.GetLength(1); b++)
+                                    {
+                                        accEl.SetAttribute("addMove" + a + b + "x", p.addMove[a, b].x.ToString(inv));
+                                        accEl.SetAttribute("addMove" + a + b + "y", p.addMove[a, b].y.ToString(inv));
+                                        accEl.SetAttribute("addMove" + a + b + "z", p.addMove[a, b].z.ToString(inv));
+                                    }
+                                }
+                            }
+                            if (p.color != null)
+                            {
+                                for (int ci = 0; ci < 4 && ci < p.color.Length; ci++)
+                                {
+                                    accEl.SetAttribute("color" + ci + "r", p.color[ci].r.ToString(inv));
+                                    accEl.SetAttribute("color" + ci + "g", p.color[ci].g.ToString(inv));
+                                    accEl.SetAttribute("color" + ci + "b", p.color[ci].b.ToString(inv));
+                                    accEl.SetAttribute("color" + ci + "a", p.color[ci].a.ToString(inv));
+                                }
+                            }
+                            accEl.SetAttribute("hideCategory", p.hideCategory.ToString());
+                            accEl.SetAttribute("noShake", p.noShake ? "true" : "false");
+                        }
+                        setEl.AppendChild(accEl);
+                    }
+                    root.AppendChild(setEl);
+                }
+
                 PluginData outPd = new PluginData();
-                outPd.version = srcData != null ? srcData.version : (beforeData != null ? beforeData.version : 1);
+                outPd.version = 2;
                 outPd.data = new Dictionary<string, object>();
-                outPd.data["additionalAccessories"] = outDoc.OuterXml;
+                outPd.data["ShowAccessories"] = EncodeMsgPackBoolArray(extraShow);
+                if (root.ChildNodes.Count > 0)
+                    outPd.data["additionalAccessories"] = outDoc.OuterXml;
                 ExtendedSave.SetExtendedDataById(before, "moreAccessories", outPd);
+                Plugin.Log.LogInfo("MoreAccessories synced (chara): maxSlots=" + maxLen + " extra=" + extraCount);
             }
             catch (Exception e)
             {
-                Plugin.Log.LogWarning("MoreAccessories split XML merge failed: " + e.Message);
+                Plugin.Log.LogWarning("MoreAccessories sync from coords failed: " + e.Message);
             }
+        }
+
+        private static byte[] EncodeMsgPackBoolArray(bool[] values)
+        {
+            int n = values != null ? values.Length : 0;
+            List<byte> buf = new List<byte>(n + 5);
+            if (n <= 15)
+            {
+                buf.Add((byte)(0x90 | n));
+            }
+            else if (n <= 65535)
+            {
+                buf.Add(0xDC);
+                buf.Add((byte)((n >> 8) & 0xFF));
+                buf.Add((byte)(n & 0xFF));
+            }
+            else
+            {
+                buf.Add(0xDD);
+                buf.Add((byte)((n >> 24) & 0xFF));
+                buf.Add((byte)((n >> 16) & 0xFF));
+                buf.Add((byte)((n >> 8) & 0xFF));
+                buf.Add((byte)(n & 0xFF));
+            }
+            for (int i = 0; i < n; i++)
+                buf.Add(values[i] ? (byte)0xC3 : (byte)0xC2);
+            return buf.ToArray();
         }
 
         private static XmlDocument ParseMoreAccXml(PluginData pd)
@@ -763,19 +772,17 @@ namespace StudioPartialLoad
             return doc;
         }
 
-        private static XmlNode FindCoordSetNode(XmlDocument doc, int coordIdx)
+        private static string DetectMoreAccVersion(XmlDocument srcDoc, XmlDocument beforeDoc)
         {
-            if (doc == null || doc.DocumentElement == null) return null;
-            foreach (XmlNode n in doc.DocumentElement.ChildNodes)
+            XmlDocument[] docs = { srcDoc, beforeDoc };
+            for (int i = 0; i < docs.Length; i++)
             {
-                if (n.NodeType != XmlNodeType.Element) continue;
-                if (n.Name == "accessorySet" || n.Name == "coordinate")
-                {
-                    XmlAttribute a = n.Attributes != null ? n.Attributes["index"] : null;
-                    if (a != null && a.Value == coordIdx.ToString()) return n;
-                }
+                XmlDocument doc = docs[i];
+                if (doc == null || doc.DocumentElement == null || doc.DocumentElement.Attributes == null) continue;
+                XmlAttribute v = doc.DocumentElement.Attributes["version"];
+                if (v != null && !string.IsNullOrEmpty(v.Value)) return v.Value;
             }
-            return null;
+            return "2.0.21.1";
         }
 
         internal static void SyncArrays(ChaControl ctrl)

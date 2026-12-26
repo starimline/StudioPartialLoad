@@ -15,8 +15,8 @@ using UnityEngine;
 [assembly: AssemblyCompany("Starimline")]
 [assembly: AssemblyProduct("Studio Partial Load")]
 [assembly: AssemblyCopyright("Copyright (c) Starimline")]
-[assembly: AssemblyVersion("0.11.2.0")]
-[assembly: AssemblyFileVersion("0.11.2.0")]
+[assembly: AssemblyVersion("0.11.5.0")]
+[assembly: AssemblyFileVersion("0.11.5.0")]
 
 namespace StudioPartialLoad
 {
@@ -27,7 +27,7 @@ namespace StudioPartialLoad
         public int? Order;
     }
 
-    /// <summary>Studio Partial Load v0.11.2 by Starimline</summary>
+    /// <summary>Studio Partial Load v0.11.5 by Starimline</summary>
     [BepInPlugin(Guid, "Studio Partial Load", Version)]
     [BepInDependency("com.bepis.bepinex.extendedsave", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.joan6694.illusionplugins.moreaccessories", BepInDependency.DependencyFlags.SoftDependency)]
@@ -41,7 +41,7 @@ namespace StudioPartialLoad
     {
         public const string Guid = "com.starimline.partialload";
         public const string Author = "Starimline";
-        public const string Version = "0.11.2";
+        public const string Version = "0.11.5";
 
         internal static ManualLogSource Log;
 
