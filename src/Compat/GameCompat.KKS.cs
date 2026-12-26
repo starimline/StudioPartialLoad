@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using Studio;
 
 namespace StudioPartialLoad
 {
@@ -133,6 +134,29 @@ namespace StudioPartialLoad
                 levelName = "StudioCheck",
                 isAdd = true
             }, false);
+        }
+
+        /// <summary>单次直通合并读取服装卡后，补齐 KKS 原生 OCICharFemale.LoadClothesFile 收尾逻辑（胸重/FK重置/裙摆动态骨）。</summary>
+        internal static void FinalizeStudioCoordinateLoad(OCIChar ch)
+        {
+            OCICharFemale female = ch as OCICharFemale;
+            if (female == null || ch.charInfo == null) return;
+            try { if (female.female != null) female.female.UpdateBustSoftnessAndGravity(); } catch { }
+            try
+            {
+                if (ch.oiCharInfo != null && ch.oiCharInfo.activeFK != null && ch.oiCharInfo.activeFK.Length > 6)
+                {
+                    ch.ActiveFK(OIBoneInfo.BoneGroup.Skirt, false, ch.oiCharInfo.enableFK);
+                    if (ch.fkCtrl != null) ch.fkCtrl.ResetUsedBone(ch);
+                    ch.skirtDynamic = AddObjectFemale.GetSkirtDynamic(ch.charInfo.objClothes);
+                    ch.ActiveFK(OIBoneInfo.BoneGroup.Skirt, ch.oiCharInfo.activeFK[6], ch.oiCharInfo.enableFK);
+                }
+                else
+                {
+                    ch.skirtDynamic = AddObjectFemale.GetSkirtDynamic(ch.charInfo.objClothes);
+                }
+            }
+            catch { }
         }
     }
 }

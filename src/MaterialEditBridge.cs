@@ -23,6 +23,7 @@ namespace StudioPartialLoad
             public bool AllAccessories;
             public bool AllClothes;
             public bool[] KeptClothes;
+            public HashSet<int> TakenSrcAccSlots;
             public Dictionary<int, int> RemappedAccSlots;
             public float CreatedTime;
             public float ExpireAt;
@@ -90,6 +91,15 @@ namespace StudioPartialLoad
             Ticket t;
             if (Tickets.TryGetValue(ctrl.GetInstanceID(), out t))
                 t.RemappedAccSlots = remapped;
+        }
+
+        /// <summary>记录本次服装卡读取中真正采纳的新卡源饰品槽集合，用于在槽号重映射前先剔除未勾选的新卡饰品材质。</summary>
+        internal static void SetTakenSrcAccSlots(ChaControl ctrl, HashSet<int> takenSrcSlots)
+        {
+            if (ctrl == null || takenSrcSlots == null) return;
+            Ticket t;
+            if (Tickets.TryGetValue(ctrl.GetInstanceID(), out t))
+                t.TakenSrcAccSlots = takenSrcSlots;
         }
 
         internal static void EnsurePatched()
@@ -178,6 +188,15 @@ namespace StudioPartialLoad
                 }
                 if (Captured.ContainsKey(id)) return;
 
+                int curCoord = -1;
+                try
+                {
+                    PropertyInfo cip = __instance.GetType().GetProperty("CurrentCoordinateIndex",
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (cip != null) curCoord = ToInt(cip.GetValue(__instance, null), -1);
+                }
+                catch { }
+
                 List<KeyValuePair<FieldInfo, object>> cap = new List<KeyValuePair<FieldInfo, object>>();
                 Type type = __instance.GetType();
                 for (int i = 0; i < Lists.Length; i++)
@@ -189,6 +208,8 @@ namespace StudioPartialLoad
                     for (int j = 0; j < list.Count; j++)
                     {
                         object item = list[j];
+                        int coord = ToInt(GetField(item, "CoordinateIndex"), -1);
+                        if (curCoord >= 0 && coord != curCoord) continue;
                         string ot = Convert.ToString(GetField(item, "ObjectType"));
                         int slot = ToInt(GetField(item, "Slot"), -1);
                         if (ot == "Accessory")
@@ -250,7 +271,22 @@ namespace StudioPartialLoad
                     IList list = f.GetValue(__instance) as IList;
                     if (list == null) continue;
 
-                    // 先为顺位后移的新卡饰品重映射 Slot 槽号
+                    // 0) 先剥离新卡中未被勾选采纳的源饰品槽位，防止与重映射目标槽号撞槽
+                    if (ticket.TakenSrcAccSlots != null)
+                    {
+                        for (int j = list.Count - 1; j >= 0; j--)
+                        {
+                            object item = list[j];
+                            if (Convert.ToString(GetField(item, "ObjectType")) != "Accessory") continue;
+                            int coord = ToInt(GetField(item, "CoordinateIndex"), -3);
+                            if (curCoord >= 0 && coord != curCoord) continue;
+                            int srcSlot = ToInt(GetField(item, "Slot"), -3);
+                            if (!ticket.TakenSrcAccSlots.Contains(srcSlot))
+                                list.RemoveAt(j);
+                        }
+                    }
+
+                    // 1) 为顺位后移的新卡饰品重映射 Slot 槽号
                     if (ticket.RemappedAccSlots != null && ticket.RemappedAccSlots.Count > 0)
                     {
                         for (int j = 0; j < list.Count; j++)
@@ -269,7 +305,7 @@ namespace StudioPartialLoad
                         }
                     }
 
-                    // 删掉新卡写入到锁定/保留槽的冲突条目，再整体回插原快照
+                    // 2) 删掉新卡写入到锁定/保留槽的冲突条目，再整体回插原快照
                     for (int j = list.Count - 1; j >= 0; j--)
                     {
                         if (RemoveAfterLoad(list[j], f, cap, ticket, curCoord)) list.RemoveAt(j);

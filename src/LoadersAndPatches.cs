@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using BepInEx;
@@ -169,7 +170,7 @@ namespace StudioPartialLoad
         internal static readonly Dictionary<int, HashSet<int>> HairLocks = new Dictionary<int, HashSet<int>>();
         internal static readonly HashSet<int> KeepSlots = new HashSet<int>();
 
-        // 1 级撤销快照：读卡操作使用临时完整角色卡；手动移除饰品使用轻量内存级单槽快照（零写盘零重载）
+        // 1 级撤销快照：人物卡使用临时完整角色卡；服装卡使用纯内存单套装快照（零写盘）；手动移除饰品使用单槽快照
         internal sealed class AccessoryUndoSnapshot
         {
             public ChaControl Ctrl;
@@ -182,16 +183,31 @@ namespace StudioPartialLoad
             public Dictionary<int, object> SavedHacEntries;
         }
 
+        internal sealed class CoordinateUndoSnapshot
+        {
+            public OCIChar Target;
+            public ChaControl Ctrl;
+            public int CoordIdx;
+            public string Label;
+            public ChaFileCoordinate SavedCoord;
+            public byte SavedShoesType;
+            public bool[] SavedShowAccessory;
+            public AbmxAndBustMerger.CoordBoneSnapshot SavedBones;
+        }
+
         private static string _undoPath;
         private static OCIChar _undoTarget;
         private static string _undoLabel;
         private static AccessoryUndoSnapshot _accUndo;
+        private static CoordinateUndoSnapshot _coordUndo;
 
         internal static bool HasUndo
         {
             get
             {
                 if (_accUndo != null && _accUndo.Ctrl != null && _accUndo.SavedParts != null && _accUndo.SavedParts.Count > 0)
+                    return true;
+                if (_coordUndo != null && _coordUndo.Target != null && _coordUndo.Ctrl != null && _coordUndo.SavedCoord != null)
                     return true;
                 return !string.IsNullOrEmpty(_undoPath) && _undoTarget != null && File.Exists(_undoPath);
             }
@@ -360,6 +376,13 @@ namespace StudioPartialLoad
             _accUndo = snap;
         }
 
+        private static void SaveCoordinateUndoSnapshot(CoordinateUndoSnapshot snap)
+        {
+            if (snap == null || snap.Target == null || snap.Ctrl == null || snap.SavedCoord == null) return;
+            ClearUndoSnapshot();
+            _coordUndo = snap;
+        }
+
         internal static void ClearUndoSnapshot()
         {
             TryDelete(_undoPath);
@@ -367,6 +390,7 @@ namespace StudioPartialLoad
             _undoTarget = null;
             _undoLabel = null;
             _accUndo = null;
+            _coordUndo = null;
         }
 
         internal static void PerformUndo()
@@ -374,6 +398,11 @@ namespace StudioPartialLoad
             if (_accUndo != null)
             {
                 PerformAccessoryUndo();
+                return;
+            }
+            if (_coordUndo != null)
+            {
+                PerformCoordinateUndo();
                 return;
             }
             if (!HasUndo) { StatusMessage = "暂无可撤销的记录。"; return; }
@@ -511,6 +540,157 @@ namespace StudioPartialLoad
             }
         }
 
+        /// <summary>
+        /// v0.11.2 轻量纯内存单套装快照：仅深拷贝当前套装与单套装 ExtendedData（不触发 SaveCharaFile / DBDE.RefreshBoneList / Pushup 协程），
+        /// 既用于单次撤销，也为部分读取提供真实的活体 KCOX / Pushup / HAC 基准。
+        /// </summary>
+        private static CoordinateUndoSnapshot CaptureLiveCoordinateSnapshot(OCIChar ch, ChaControl ctrl, string label)
+        {
+            if (ctrl == null || ctrl.nowCoordinate == null) return null;
+            try
+            {
+                ChaFileCoordinate current = ctrl.nowCoordinate;
+                ChaFileCoordinate savedCoord = CloneCoordinateDeep(current);
+                FireCoordinateSaved(ctrl, savedCoord);
+
+                CoordinateUndoSnapshot snap = new CoordinateUndoSnapshot();
+                snap.Target = ch;
+                snap.Ctrl = ctrl;
+                snap.CoordIdx = ctrl.fileStatus != null ? ctrl.fileStatus.coordinateType : 0;
+                snap.Label = label;
+                snap.SavedCoord = savedCoord;
+                snap.SavedShoesType = ctrl.fileStatus != null ? ctrl.fileStatus.shoesType : (byte)0;
+                if (ctrl.fileStatus != null && ctrl.fileStatus.showAccessory != null)
+                {
+                    bool[] sa = ctrl.fileStatus.showAccessory;
+                    snap.SavedShowAccessory = new bool[sa.Length];
+                    Array.Copy(sa, snap.SavedShowAccessory, sa.Length);
+                }
+                snap.SavedBones = AbmxAndBustMerger.CaptureLiveCoordinateBones(ctrl);
+                return snap;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("CaptureLiveCoordinateSnapshot failed: " + e.Message);
+                return null;
+            }
+        }
+
+        private static ChaFileCoordinate CloneCoordinateDeep(ChaFileCoordinate src)
+        {
+            ChaFileCoordinate copy = new ChaFileCoordinate();
+            if (src == null) return copy;
+            try
+            {
+                byte[] raw = src.SaveBytes();
+                if (raw != null && raw.Length > 0) copy.LoadBytes(raw, copy.loadVersion);
+            }
+            catch
+            {
+                if (src.clothes != null) copy.clothes = src.clothes;
+            }
+            copy.coordinateName = src.coordinateName;
+            SetCoordinateFileName(copy, src.coordinateFileName);
+
+            if (src.accessory != null && src.accessory.parts != null)
+            {
+                int n = src.accessory.parts.Length;
+                ChaFileAccessory.PartsInfo[] parts = new ChaFileAccessory.PartsInfo[n];
+                for (int i = 0; i < n; i++) parts[i] = AccessoryMerger.ClonePartsInfo(src.accessory.parts[i]);
+                if (copy.accessory == null) copy.accessory = new ChaFileAccessory();
+                copy.accessory.parts = parts;
+            }
+            return copy;
+        }
+
+        private static void PerformCoordinateUndo()
+        {
+            CoordinateUndoSnapshot snap = _coordUndo;
+            _coordUndo = null;
+            if (snap == null || snap.Target == null || snap.Ctrl == null || snap.Ctrl.nowCoordinate == null || snap.SavedCoord == null)
+            {
+                StatusMessage = "原角色已失效，无法撤销服装卡读取。";
+                return;
+            }
+
+            OCIChar ch = snap.Target;
+            ChaControl ctrl = snap.Ctrl;
+            int curCoord = ctrl.fileStatus != null ? ctrl.fileStatus.coordinateType : 0;
+            if (curCoord != snap.CoordIdx)
+            {
+                StatusMessage = "当前已切换至其他套装，请切回原套装后再撤销。";
+                _coordUndo = snap;
+                return;
+            }
+
+            LoadInProgress = true;
+            Plugin.Bypass = true;
+            try
+            {
+                ContourHighlighter.Clear();
+                MaterialEditBridge.ClearImmediate(ctrl);
+                DynamicBoneDataMerger.PruneLiveDbdeForFullCoordinateLoad(ctrl);
+
+                ChaFileCoordinate current = ctrl.nowCoordinate;
+                ChaFileCoordinate restored = CloneCoordinateDeep(snap.SavedCoord);
+                current.clothes = restored.clothes;
+                if (current.accessory == null) current.accessory = new ChaFileAccessory();
+                current.accessory.parts = restored.accessory != null ? restored.accessory.parts : new ChaFileAccessory.PartsInfo[20];
+                current.enableMakeup = restored.enableMakeup;
+                current.makeup = restored.makeup;
+                current.coordinateName = restored.coordinateName;
+                SetCoordinateFileName(current, restored.coordinateFileName);
+
+                if (ctrl.fileStatus != null)
+                {
+                    ctrl.fileStatus.shoesType = snap.SavedShoesType;
+                    if (snap.SavedShowAccessory != null)
+                    {
+                        bool[] sa = new bool[snap.SavedShowAccessory.Length];
+                        Array.Copy(snap.SavedShowAccessory, sa, sa.Length);
+                        ctrl.fileStatus.showAccessory = sa;
+                    }
+                }
+
+                CopyAllCoordinateExtendedData(snap.SavedCoord, current);
+
+                int slots = current.accessory.parts != null ? current.accessory.parts.Length : 20;
+                MoreAccessoriesCompat.EnsureShowAccessoryCapacity(ctrl, slots);
+                MoreAccessoriesCompat.SyncArrays(ctrl);
+
+                // 与原生 OCIChar.LoadClothesFile 保持一致：先触发 OnCoordinateBeingLoaded 更新全部控制器与骨骼，再 AssignCoordinate + Reload
+                FireCoordinateLoaded(ctrl);
+                AbmxAndBustMerger.RestoreAllLiveCoordinateBones(ctrl, snap.SavedBones);
+
+                ctrl.AssignCoordinate((ChaFileDefine.CoordinateType)curCoord);
+                int postSlots = ctrl.nowCoordinate != null && ctrl.nowCoordinate.accessory != null && ctrl.nowCoordinate.accessory.parts != null
+                    ? ctrl.nowCoordinate.accessory.parts.Length : slots;
+                MoreAccessoriesCompat.EnsureShowAccessoryCapacity(ctrl, postSlots);
+                MoreAccessoriesCompat.SyncArrays(ctrl);
+
+                ctrl.Reload(false, true, true, true);
+                GameCompat.FinalizeStudioCoordinateLoad(ch);
+                SkirtPhysicsFixer.OnAfterReload(ch);
+                if (ReflectionUtil.InStudioNow())
+                    Studio.Studio.Instance.StartCoroutine(ClothesMerger.EnsureClothesVisible(ctrl));
+                MoreAccessoriesCompat.RefreshNativeUI();
+
+                StatusMessage = "已撤销上次读取 (" + snap.Label + ")。";
+                Plugin.Log.LogInfo("Lightweight coordinate undo restored: " + snap.Label);
+            }
+            catch (Exception e)
+            {
+                StatusMessage = "撤销失败: " + e.Message;
+                Plugin.Log.LogError("Lightweight coordinate undo failed: " + e);
+            }
+            finally
+            {
+                Plugin.Bypass = false;
+                LoadInProgress = false;
+                PartialLoadWindow.InvalidateSlotCache();
+            }
+        }
+
         // ------------------------------------------------------------ 锁定工具
 
         private static int Key(ChaControl ctrl) { return ctrl != null ? ctrl.GetInstanceID() : 0; }
@@ -555,7 +735,251 @@ namespace StudioPartialLoad
             return list.ToArray();
         }
 
-        // ------------------------------------------------------------ Studio 服装卡读取
+        // ------------------------------------------------------------ Studio 服装卡读取（v0.11.2 单次离线合并 + 纯内存撤销）
+
+        private static bool IsManagedCoordExtKey(string key)
+        {
+            return key == "moreAccessories"
+                || key == "com.bepis.sideloader.universalautoresolver"
+                || key == "EC.Core.Sideloader.UniversalAutoResolver"
+                || key == "KCOX"
+                || key == AbmxAndBustMerger.PushupId
+                || key == AbmxAndBustMerger.AbmxId
+                || key == AbmxAndBustMerger.BonerStateSyncId
+                || key == DynamicBoneDataMerger.DbdeId
+                || key == DynamicBoneDataMerger.DbeId
+                || key == ExtDataMerger.HairAccId
+                || key == ExtDataMerger.MaterialEditorId;
+        }
+
+        private static bool IsClothesBoundThirdPartyKey(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            string low = key.ToLowerInvariant();
+            return low.IndexOf("clothingunlocker", StringComparison.Ordinal) >= 0
+                || low.IndexOf("stiletto", StringComparison.Ordinal) >= 0
+                || low.IndexOf("clothesstate", StringComparison.Ordinal) >= 0
+                || low.IndexOf("bra", StringComparison.Ordinal) >= 0
+                || low.IndexOf("skirt", StringComparison.Ordinal) >= 0;
+        }
+
+        private static void ClearCoordinateExtendedData(ChaFileCoordinate coord)
+        {
+            if (coord == null) return;
+            try
+            {
+                Dictionary<string, PluginData> dict = ExtendedSave.GetAllExtendedData(coord);
+                if (dict == null || dict.Count == 0) return;
+                List<string> keys = new List<string>(dict.Keys);
+                for (int i = 0; i < keys.Count; i++)
+                    ExtendedSave.SetExtendedDataById(coord, keys[i], null);
+            }
+            catch { }
+        }
+
+        private static void CopyAllCoordinateExtendedData(ChaFileCoordinate src, ChaFileCoordinate dst)
+        {
+            if (dst == null) return;
+            ClearCoordinateExtendedData(dst);
+            if (src == null) return;
+            try
+            {
+                Dictionary<string, PluginData> dict = ExtendedSave.GetAllExtendedData(src);
+                if (dict == null) return;
+                foreach (KeyValuePair<string, PluginData> kv in dict)
+                {
+                    if (kv.Key == "moreAccessories"
+                        || kv.Key == "com.bepis.sideloader.universalautoresolver"
+                        || kv.Key == "EC.Core.Sideloader.UniversalAutoResolver")
+                        continue;
+                    ExtendedSave.SetExtendedDataById(dst, kv.Key, kv.Value);
+                }
+            }
+            catch { }
+        }
+
+        private static ChaFileCoordinate LoadDetachedCoordinateCard(string path)
+        {
+            bool prevSkip = Plugin.SkipMakerHooks;
+            bool prevEvents = ExtendedSave.LoadEventsEnabled;
+            Plugin.SkipMakerHooks = true;
+            ExtendedSave.LoadEventsEnabled = true;
+            try
+            {
+                ChaFileCoordinate card = new ChaFileCoordinate();
+                if (!card.LoadFile(path)) return null;
+                return card;
+            }
+            finally
+            {
+                Plugin.SkipMakerHooks = prevSkip;
+                ExtendedSave.LoadEventsEnabled = prevEvents;
+            }
+        }
+
+        /// <summary>
+        /// Studio 与 Maker 共用的单次离线服装卡合并引擎：
+        /// 将 detached 的 cardCoord 与 liveBeforeCoord 精确合并进 ctrl.nowCoordinate，
+        /// 消除旧版先 LoadClothesFile 再 Reload 的双倍实例化与双倍 MaterialEditor 解码。
+        /// </summary>
+        private static void MergeCoordinateOffline(
+            ChaControl ctrl,
+            ChaFileCoordinate current,
+            ChaFileCoordinate cardCoord,
+            ChaFileCoordinate liveBeforeCoord,
+            AbmxAndBustMerger.CoordBoneSnapshot beforeBones,
+            bool[] loadKinds,
+            bool allKinds,
+            bool keepAllAcc,
+            ChaFileAccessory.PartsInfo[] beforeParts,
+            byte beforeShoes,
+            string srcPath)
+        {
+            bool[] keptClothes = GetKeptKindsArray(!Plugin.KClothes, loadKinds);
+            bool effClothesAcc = !keepAllAcc && Plugin.KClothesAcc;
+            bool effHairAcc = !keepAllAcc && Plugin.KHairAcc;
+            ChaFileAccessory.PartsInfo[] cardParts = (cardCoord.accessory != null) ? cardCoord.accessory.parts : null;
+
+            HashSet<int> preKeptAcc = keepAllAcc ? null : AccessoryMerger.ComputeCoordinateKeptSlots(
+                beforeParts, Plugin.KClothesAcc, Plugin.KHairAcc, KeepSlots, KeepAllSlotsFlag, AppendMode);
+            HashSet<int> takenSrcAcc = keepAllAcc ? new HashSet<int>() : AccessoryMerger.ComputeCoordinateTakenSrcSlots(
+                cardParts, Plugin.KClothesAcc, Plugin.KHairAcc, KeepSlots, KeepAllSlotsFlag, AppendMode);
+
+            // 1) 快照并剪枝活体 DBDE/DBE（确保随后唯一一次 Reload 中 ChangeClothesBot 不会把旧裙参数灌入新裙）
+            DynamicBoneDataMerger.LiveCoordDbdeSnapshot beforeDbde = DynamicBoneDataMerger.SnapshotAndPruneLiveCoordinateDbde(
+                ctrl, current, Plugin.KClothes, Plugin.KClothesBone, loadKinds, effClothesAcc, effHairAcc, preKeptAcc);
+
+            // 2) 合并服装本体（含 subPartsId / hideBraOpt / hideShortsOpt / shoesType）
+            if (!Plugin.KClothes || cardCoord.clothes == null)
+            {
+                if (ctrl.fileStatus != null) ctrl.fileStatus.shoesType = beforeShoes;
+            }
+            else
+            {
+                ChaFileClothes beforeClothes = current.clothes;
+                current.clothes = cardCoord.clothes;
+                ClothesMerger.MergeClothes(current.clothes, beforeClothes, false, loadKinds, ctrl, beforeShoes);
+                current.coordinateName = cardCoord.coordinateName;
+                SetCoordinateFileName(current, Path.GetFileName(srcPath));
+                if (allKinds)
+                {
+                    current.enableMakeup = cardCoord.enableMakeup;
+                    current.makeup = cardCoord.makeup;
+                }
+            }
+
+            // 3) 合并饰品（服装饰品 / 头发饰品 独立控制 + 追加到空槽模式）
+            Dictionary<int, int> remapped = null;
+            if (!keepAllAcc && current.accessory != null)
+            {
+                current.accessory.parts = AccessoryMerger.MergeCoordinateAccessories(
+                    beforeParts, cardParts, Plugin.KClothesAcc, Plugin.KHairAcc,
+                    KeepSlots, KeepAllSlotsFlag, AppendMode, out remapped);
+            }
+
+            // 4) 合并全部 ExtendedSave 数据到 current（零临时写盘，一次性供给即将触发的单次 OnCoordinateBeingLoaded）
+            PluginData beforeKcox = liveBeforeCoord != null ? ExtendedSave.GetExtendedDataById(liveBeforeCoord, "KCOX") : null;
+            PluginData cardKcox = ExtendedSave.GetExtendedDataById(cardCoord, "KCOX");
+            PluginData beforePushup = liveBeforeCoord != null ? ExtendedSave.GetExtendedDataById(liveBeforeCoord, AbmxAndBustMerger.PushupId) : null;
+            PluginData cardPushup = ExtendedSave.GetExtendedDataById(cardCoord, AbmxAndBustMerger.PushupId);
+            PluginData beforeHac = liveBeforeCoord != null ? ExtendedSave.GetExtendedDataById(liveBeforeCoord, ExtDataMerger.HairAccId) : null;
+            PluginData cardHac = ExtendedSave.GetExtendedDataById(cardCoord, ExtDataMerger.HairAccId);
+            PluginData cardAbmx = ExtendedSave.GetExtendedDataById(cardCoord, AbmxAndBustMerger.AbmxId);
+            PluginData cardBoner = ExtendedSave.GetExtendedDataById(cardCoord, AbmxAndBustMerger.BonerStateSyncId);
+            PluginData cardDbde = ExtendedSave.GetExtendedDataById(cardCoord, DynamicBoneDataMerger.DbdeId);
+            PluginData cardDbe = ExtendedSave.GetExtendedDataById(cardCoord, DynamicBoneDataMerger.DbeId);
+            PluginData cardMe = ExtendedSave.GetExtendedDataById(cardCoord, ExtDataMerger.MaterialEditorId);
+
+            ClearCoordinateExtendedData(current);
+
+            // 4a) 第三方未知坐标扩展数据（如 ClothingUnlocker / KK_Stiletto / Accessory_States 等）
+            bool keepShoesBoth = !Plugin.KClothes || (loadKinds != null && loadKinds.Length >= 9 && !loadKinds[7] && !loadKinds[8]);
+            if (!Plugin.KClothes && keepAllAcc)
+            {
+                CopyNonManagedCoordExtData(liveBeforeCoord, current, false, false);
+            }
+            else if (!Plugin.KClothes)
+            {
+                CopyNonManagedCoordExtData(cardCoord, current, false, true);
+                CopyNonManagedCoordExtData(liveBeforeCoord, current, true, false);
+            }
+            else
+            {
+                CopyNonManagedCoordExtData(cardCoord, current, false, false);
+                if (keepShoesBoth && liveBeforeCoord != null)
+                {
+                    Dictionary<string, PluginData> bAll = ExtendedSave.GetAllExtendedData(liveBeforeCoord);
+                    if (bAll != null)
+                    {
+                        foreach (KeyValuePair<string, PluginData> kv in bAll)
+                        {
+                            if (!string.IsNullOrEmpty(kv.Key) && kv.Key.IndexOf("stiletto", StringComparison.OrdinalIgnoreCase) >= 0)
+                                ExtendedSave.SetExtendedDataById(current, kv.Key, kv.Value);
+                        }
+                    }
+                }
+            }
+
+            // 4b) KCOX / Pushup / ABMX / BonerStateSync / DBDE / DBE / HAC / MaterialEditor
+            ExtendedSave.SetExtendedDataById(current, "KCOX", Plugin.KClothesOverlays ? cardKcox : beforeKcox);
+
+            ExtendedSave.SetExtendedDataById(current, AbmxAndBustMerger.PushupId, cardPushup);
+            AbmxAndBustMerger.MergeCoordinatePushup(current, beforePushup, !Plugin.KClothes, loadKinds);
+
+            ExtendedSave.SetExtendedDataById(current, AbmxAndBustMerger.AbmxId, cardAbmx);
+            ExtendedSave.SetExtendedDataById(current, AbmxAndBustMerger.BonerStateSyncId, cardBoner);
+            AbmxAndBustMerger.FilterCoordinateExtBones(current, beforeBones, Plugin.KBodyBone, Plugin.KClothesBone);
+
+            ExtendedSave.SetExtendedDataById(current, DynamicBoneDataMerger.DbdeId, cardDbde);
+            ExtendedSave.SetExtendedDataById(current, DynamicBoneDataMerger.DbeId, cardDbe);
+            DynamicBoneDataMerger.FilterCoordinateDynamicBoneData(
+                ctrl, current, beforeDbde, Plugin.KClothes, Plugin.KClothesBone, loadKinds,
+                effClothesAcc, effHairAcc, preKeptAcc, remapped, false);
+
+            ExtDataMerger.MergeCoordinateHac(current, beforeHac, cardHac, effHairAcc, preKeptAcc, takenSrcAcc, remapped);
+
+            if (!Plugin.KClothes && keepAllAcc)
+            {
+                // 未变更任何服装或饰品：清空新卡 ME 避免多余贴图反序列化，由 MaterialEditBridge 原样保值全部现有材质
+                ExtendedSave.SetExtendedDataById(current, ExtDataMerger.MaterialEditorId, null);
+                MaterialEditBridge.Set(ctrl, null, null, true, true, keptClothes);
+            }
+            else
+            {
+                ExtendedSave.SetExtendedDataById(current, ExtDataMerger.MaterialEditorId, cardMe);
+                MaterialEditBridge.Set(ctrl, preKeptAcc, null, keepAllAcc, !Plugin.KClothes, keptClothes);
+                if (!keepAllAcc) MaterialEditBridge.SetTakenSrcAccSlots(ctrl, takenSrcAcc);
+                MaterialEditBridge.SetRemappedSlots(ctrl, remapped);
+            }
+
+            // 5) 扩容 showAccessory 并同步 MoreAccessories 数组
+            int mergedSlots = current.accessory != null && current.accessory.parts != null ? current.accessory.parts.Length : 20;
+            MoreAccessoriesCompat.EnsureShowAccessoryCapacity(ctrl, mergedSlots);
+            MoreAccessoriesCompat.SyncArrays(ctrl);
+        }
+
+        private static void CopyNonManagedCoordExtData(
+            ChaFileCoordinate src,
+            ChaFileCoordinate dst,
+            bool onlyClothesBound,
+            bool skipClothesBound)
+        {
+            if (src == null || dst == null) return;
+            try
+            {
+                Dictionary<string, PluginData> dict = ExtendedSave.GetAllExtendedData(src);
+                if (dict == null) return;
+                foreach (KeyValuePair<string, PluginData> kv in dict)
+                {
+                    if (IsManagedCoordExtKey(kv.Key)) continue;
+                    bool cb = IsClothesBoundThirdPartyKey(kv.Key);
+                    if (onlyClothesBound && !cb) continue;
+                    if (skipClothesBound && cb) continue;
+                    ExtendedSave.SetExtendedDataById(dst, kv.Key, kv.Value);
+                }
+            }
+            catch { }
+        }
 
         internal static bool HandleCoordinate(OCIChar ch, string path)
         {
@@ -574,98 +998,63 @@ namespace StudioPartialLoad
             for (int i = 0; i < loadKinds.Length; i++) if (!loadKinds[i]) allKinds = false;
 
             bool keepAllAcc = KeepAllSlotsFlag || (!Plugin.KClothesAcc && !Plugin.KHairAcc);
-
-            // 先检查卡的 MoreAccessories 额外槽位容量，哪怕是 pureNative 也要先扩容防 42 槽崩溃！
-            ChaFileAccessory.PartsInfo[] beforeParts = current.accessory != null ? current.accessory.parts : null;
-            try
-            {
-                int cardExtra = MoreAccessoriesCompat.ReadCardExtraCount(path);
-                int needSlots = 20 + cardExtra;
-                if (AppendMode && beforeParts != null) needSlots += beforeParts.Length;
-                if (beforeParts != null && beforeParts.Length > needSlots) needSlots = beforeParts.Length;
-                MoreAccessoriesCompat.EnsureShowAccessoryCapacity(ctrl, needSlots);
-            }
-            catch (Exception e) { Plugin.Log.LogWarning("MoreAccessories compat pre: " + e.Message); }
-
             bool pureNative = Plugin.AllCoordinateMainSelected() && !KeepAllSlotsFlag
                 && !AppendMode && allKinds && KeepSlots.Count == 0;
+
+            Stopwatch swTotal = Stopwatch.StartNew();
+
             if (pureNative)
             {
-                SaveUndoSnapshot(ch, "服装卡:" + Path.GetFileName(path));
+                // 全选直通：同样使用纯内存单套装快照（零 SaveCharaFile / 零 20~50 MB 写盘）并预扩容 20+ 槽
+                MoreAccessoriesCompat.PreExpandForCoordinateCard(ctrl, path);
+                CoordinateUndoSnapshot nativeSnap = CaptureLiveCoordinateSnapshot(ch, ctrl, "服装卡:" + Path.GetFileName(path));
+                if (nativeSnap != null) SaveCoordinateUndoSnapshot(nativeSnap);
                 DynamicBoneDataMerger.PruneLiveDbdeForFullCoordinateLoad(ctrl);
                 StatusMessage = "已完整读取服装卡: " + Path.GetFileName(path);
+                Plugin.Log.LogInfo("Coordinate full-load passthrough: " + Path.GetFileName(path)
+                    + " (undoSnap=" + swTotal.ElapsedMilliseconds + "ms)");
                 return true;
             }
 
-            SaveUndoSnapshot(ch, "服装卡:" + Path.GetFileName(path));
-
-            // P0 #8 修复：LoadInProgress = true 严格置于 try/finally 保护内
             LoadInProgress = true;
             try
             {
-                ChaFileClothes beforeClothes = current.clothes;
-                PluginData beforeKcox = ExtendedSave.GetExtendedDataById(current, "KCOX");
-                AbmxAndBustMerger.CoordBoneSnapshot beforeBones = AbmxAndBustMerger.CaptureLiveCoordinateBones(ctrl);
-                PluginData beforePushup = ExtendedSave.GetExtendedDataById(current, AbmxAndBustMerger.PushupId);
-                PluginData beforeHac = ExtendedSave.GetExtendedDataById(current, ExtDataMerger.HairAccId);
-                byte beforeShoes = ctrl.fileStatus.shoesType;
-
-                bool[] keptClothes = GetKeptKindsArray(!Plugin.KClothes, loadKinds);
-                bool effClothesAcc = !keepAllAcc && Plugin.KClothesAcc;
-                bool effHairAcc = !keepAllAcc && Plugin.KHairAcc;
-                HashSet<int> preKeptAcc = keepAllAcc ? null : AccessoryMerger.ComputeCoordinateKeptSlots(
-                    beforeParts, Plugin.KClothesAcc, Plugin.KHairAcc, KeepSlots, KeepAllSlotsFlag, AppendMode);
-                DynamicBoneDataMerger.LiveCoordDbdeSnapshot beforeDbde = DynamicBoneDataMerger.SnapshotAndPruneLiveCoordinateDbde(
-                    ctrl, current, Plugin.KClothes, Plugin.KClothesBone, loadKinds, effClothesAcc, effHairAcc, preKeptAcc);
-                MaterialEditBridge.Set(ctrl, preKeptAcc, null, keepAllAcc, !Plugin.KClothes, keptClothes);
-
-                Plugin.Bypass = true;
-                try { ch.LoadClothesFile(path); }
-                catch (Exception e)
+                long t0 = swTotal.ElapsedMilliseconds;
+                // 1) 离屏单次读取服装卡（MoreAccessories 解包 20+ 槽 + UAR 解析 Mod ID，零控制器触发、零贴图解码、零 AssetBundle 加载）
+                ChaFileCoordinate cardCoord = LoadDetachedCoordinateCard(path);
+                long tRead = swTotal.ElapsedMilliseconds - t0;
+                if (cardCoord == null)
                 {
-                    StatusMessage = "服装卡读取失败: " + e.Message;
-                    Plugin.Log.LogError("native coordinate load failed: " + e);
-                    MaterialEditBridge.ClearImmediate(ctrl);
+                    StatusMessage = "服装卡读取失败: " + Path.GetFileName(path);
                     return false;
                 }
-                finally { Plugin.Bypass = false; }
 
-                // 1) 合并服装（P0 #1 & #10 修复）
-                if (!Plugin.KClothes && beforeClothes != null)
-                {
-                    current.clothes = beforeClothes;
-                    ctrl.fileStatus.shoesType = beforeShoes;
-                }
-                else
-                {
-                    ClothesMerger.MergeClothes(current.clothes, beforeClothes, !Plugin.KClothes, loadKinds, ctrl, beforeShoes);
-                }
+                // 2) 纯内存单套装快照（兼具 Undo 与真实活体 KCOX / Pushup / HAC 基准）
+                long t1 = swTotal.ElapsedMilliseconds;
+                CoordinateUndoSnapshot snap = CaptureLiveCoordinateSnapshot(ch, ctrl, "服装卡:" + Path.GetFileName(path));
+                if (snap != null) SaveCoordinateUndoSnapshot(snap);
+                long tSnap = swTotal.ElapsedMilliseconds - t1;
 
-                // 2) 合并饰品（服装饰品 / 头发饰品 独立控制 + 真正的追加到空槽模式）并通知 MaterialEditBridge 槽号重映射
-                Dictionary<int, int> remapped = null;
-                if (current.accessory != null)
-                {
-                    current.accessory.parts = AccessoryMerger.MergeCoordinateAccessories(
-                        beforeParts, current.accessory.parts, Plugin.KClothesAcc, Plugin.KHairAcc,
-                        KeepSlots, KeepAllSlotsFlag, AppendMode, out remapped);
-                    MaterialEditBridge.SetRemappedSlots(ctrl, remapped);
-                }
+                // 3) 内存单次精确合并
+                long t2 = swTotal.ElapsedMilliseconds;
+                ChaFileAccessory.PartsInfo[] beforeParts = current.accessory != null ? current.accessory.parts : null;
+                byte beforeShoes = ctrl.fileStatus != null ? ctrl.fileStatus.shoesType : (byte)0;
+                AbmxAndBustMerger.CoordBoneSnapshot beforeBones = snap != null
+                    ? snap.SavedBones : AbmxAndBustMerger.CaptureLiveCoordinateBones(ctrl);
 
-                MoreAccessoriesCompat.SyncArrays(ctrl);
+                MergeCoordinateOffline(
+                    ctrl, current, cardCoord, snap != null ? snap.SavedCoord : null,
+                    beforeBones, loadKinds, allKinds, keepAllAcc, beforeParts, beforeShoes, path);
+                long tMerge = swTotal.ElapsedMilliseconds - t2;
 
-                // 3) 服装贴图 / 骨骼（身体骨骼 + 服装骨骼，含 ABMX、BonerStateSync、DBDE/DBE）/ 发饰自定义(HAC) / 坐标级 Pushup
-                if (!Plugin.KClothesOverlays)
-                    ExtendedSave.SetExtendedDataById(current, "KCOX", beforeKcox);
-                AbmxAndBustMerger.FilterCoordinateExtBones(current, beforeBones, Plugin.KBodyBone, Plugin.KClothesBone);
-                DynamicBoneDataMerger.FilterCoordinateDynamicBoneData(
-                    ctrl, current, beforeDbde, Plugin.KClothes, Plugin.KClothesBone, loadKinds,
-                    effClothesAcc, effHairAcc, preKeptAcc, remapped, true);
-                if (!Plugin.KHairAcc && !AppendMode)
-                    ExtendedSave.SetExtendedDataById(current, ExtDataMerger.HairAccId, beforeHac);
-                AbmxAndBustMerger.MergeCoordinatePushup(current, beforePushup, !Plugin.KClothes, loadKinds);
+                // 4) 与原生 OCIChar.LoadClothesFile 严格对齐：先单次触发全部 KKAPI 控制器 OnCoordinateBeingLoaded
+                //    并同步应用新服装骨骼与保留身体骨（防止 Reload 期间旧裙 cf_d_sk_* 缩放残留），再 AssignCoordinate + 单次 Reload！
+                long t3 = swTotal.ElapsedMilliseconds;
+                FireCoordinateLoaded(ctrl);
+                AbmxAndBustMerger.ApplyPreservedLiveCoordinateBones(ctrl, beforeBones, Plugin.KBodyBone, Plugin.KClothesBone);
+                long tCtrl = swTotal.ElapsedMilliseconds - t3;
 
-                // 4) AssignCoordinate 前后确保 showAccessory 容量足够
-                ChaFileDefine.CoordinateType type = (ChaFileDefine.CoordinateType)ctrl.fileStatus.coordinateType;
+                ChaFileDefine.CoordinateType type = (ChaFileDefine.CoordinateType)(ctrl.fileStatus != null ? ctrl.fileStatus.coordinateType : 0);
                 int mergedSlots = current.accessory != null && current.accessory.parts != null ? current.accessory.parts.Length : 20;
                 MoreAccessoriesCompat.EnsureShowAccessoryCapacity(ctrl, mergedSlots);
                 ctrl.AssignCoordinate(type);
@@ -674,26 +1063,33 @@ namespace StudioPartialLoad
                 MoreAccessoriesCompat.EnsureShowAccessoryCapacity(ctrl, postSlots);
                 MoreAccessoriesCompat.SyncArrays(ctrl);
 
-                ctrl.Reload(false, true, true, true);
-
-                // 关键修复（胸部/骨骼）：服装卡只调用 OnCoordinateBeingLoaded，随后把原角色保留类别的实时 ABMX 骨骼精确恢复回 BoneController！
-                ReloadControllersForCoordinate(ctrl);
-                AbmxAndBustMerger.ApplyPreservedLiveCoordinateBones(ctrl, beforeBones, Plugin.KBodyBone, Plugin.KClothesBone);
-                SkirtPhysicsFixer.OnAfterReload(ch);
-
-                if (ReflectionUtil.InStudioNow())
-                    Studio.Studio.Instance.StartCoroutine(ClothesMerger.EnsureClothesVisible(ctrl));
+                // 5) 单次重载（仅在服装本体或饰品有变化时才执行模型 Reload；纯贴图/纯骨骼切换直接跳过模型重建！）
+                bool needMeshReload = Plugin.KClothes || !keepAllAcc;
+                long t4 = swTotal.ElapsedMilliseconds;
+                if (needMeshReload)
+                {
+                    ctrl.Reload(false, true, true, true);
+                    GameCompat.FinalizeStudioCoordinateLoad(ch);
+                    SkirtPhysicsFixer.OnAfterReload(ch);
+                    if (ReflectionUtil.InStudioNow())
+                        Studio.Studio.Instance.StartCoroutine(ClothesMerger.EnsureClothesVisible(ctrl));
+                }
+                MoreAccessoriesCompat.RefreshNativeUI();
+                long tReload = swTotal.ElapsedMilliseconds - t4;
 
                 StatusMessage = "已部分读取服装卡: " + Path.GetFileName(path);
-                Plugin.Log.LogInfo("Coordinate filtered: clothes=" + Plugin.KClothes
+                Plugin.Log.LogInfo("Coordinate single-pass: clothes=" + Plugin.KClothes
                     + " kcox=" + Plugin.KClothesOverlays + " cAcc=" + Plugin.KClothesAcc
                     + " hAcc=" + Plugin.KHairAcc + " bodyBone=" + Plugin.KBodyBone
-                    + " clothBone=" + Plugin.KClothesBone + " append=" + AppendMode);
+                    + " clothBone=" + Plugin.KClothesBone + " append=" + AppendMode
+                    + " reload=" + needMeshReload
+                    + " | " + swTotal.ElapsedMilliseconds + "ms (read=" + tRead
+                    + " snap=" + tSnap + " merge=" + tMerge + " reload=" + tReload + " ctrl=" + tCtrl + ")");
             }
             catch (Exception e)
             {
-                StatusMessage = "服装卡回滚失败: " + e.Message;
-                Plugin.Log.LogError("coordinate rollback failed: " + e);
+                StatusMessage = "服装卡读取失败: " + e.Message;
+                Plugin.Log.LogError("coordinate single-pass failed: " + e);
             }
             finally
             {
@@ -883,6 +1279,18 @@ namespace StudioPartialLoad
             }
         }
 
+        private static void SetCoordinateFileName(ChaFileCoordinate coord, string fileName)
+        {
+            if (coord == null) return;
+            try
+            {
+                PropertyInfo fp = typeof(ChaFileCoordinate).GetProperty("coordinateFileName",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (fp != null) fp.SetValue(coord, fileName ?? string.Empty, null);
+            }
+            catch { }
+        }
+
         private static void RestoreCharaFileName(ChaFileControl target, string realPath)
         {
             try
@@ -971,12 +1379,43 @@ namespace StudioPartialLoad
             }
         }
 
-        // ------------------------------------------------------------ 控制器定向刷新
+        // ------------------------------------------------------------ 控制器定向刷新（KKAPI 统一通道）
 
-        /// <summary>服装卡专用刷新：仅触发 OnCoordinateBeingLoaded（绝不误调 OnReload 冲掉新坐标 Pushup / ABMX / ME）。</summary>
-        private static void ReloadControllersForCoordinate(ChaControl ctrl)
+        private static bool _kkapiResolved;
+        private static MethodInfo _kkapiOnCoordSaved;
+        private static MethodInfo _kkapiOnCoordLoaded;
+
+        private static void EnsureKkapiCoordMethods()
         {
-            if (ctrl == null || ctrl.nowCoordinate == null) return;
+            if (_kkapiResolved) return;
+            _kkapiResolved = true;
+            try
+            {
+                Type apiType = ReflectionUtil.FindLoadedType("KKAPI.Chara.CharacterApi");
+                if (apiType == null) return;
+                Type[] sig = new Type[] { typeof(ChaControl), typeof(ChaFileCoordinate) };
+                _kkapiOnCoordSaved = apiType.GetMethod("OnCoordinateBeingSaved",
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, sig, null);
+                _kkapiOnCoordLoaded = apiType.GetMethod("OnCoordinateBeingLoaded",
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, sig, null);
+            }
+            catch (Exception e) { Plugin.Log.LogDebug("EnsureKkapiCoordMethods: " + e.Message); }
+        }
+
+        /// <summary>直接调用 KKAPI.CharacterApi.OnCoordinateBeingSaved(ctrl, coord) 捕获单套装全部插件扩展数据（Studio/Maker 通用）。</summary>
+        private static void FireCoordinateSaved(ChaControl ctrl, ChaFileCoordinate coord)
+        {
+            if (ctrl == null || coord == null) return;
+            EnsureKkapiCoordMethods();
+            if (_kkapiOnCoordSaved != null)
+            {
+                try
+                {
+                    _kkapiOnCoordSaved.Invoke(null, new object[] { ctrl, coord });
+                    return;
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("FireCoordinateSaved KKAPI: " + e.Message); }
+            }
             try
             {
                 Component[] comps = ctrl.GetComponents<Component>();
@@ -984,20 +1423,60 @@ namespace StudioPartialLoad
                 {
                     Component c = comps[i];
                     if (c == null || !IsCharaController(c.GetType())) continue;
-                    MethodInfo[] ms = c.GetType().GetMethods(
-                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                    for (int mi = 0; mi < ms.Length; mi++)
+                    MethodInfo m = c.GetType().GetMethod("OnCoordinateBeingSaved",
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                        null, new Type[] { typeof(ChaFileCoordinate) }, null);
+                    if (m != null)
                     {
-                        if (ms[mi].Name != "OnCoordinateBeingLoaded") continue;
-                        ParameterInfo[] cps = ms[mi].GetParameters();
-                        if (cps.Length != 2 || cps[0].ParameterType != typeof(ChaFileCoordinate)) continue;
-                        try { ms[mi].Invoke(c, new object[] { ctrl.nowCoordinate, false }); }
-                        catch (Exception e2) { Plugin.Log.LogWarning("coord reload " + c.GetType().Name + ": " + e2.Message); }
-                        break;
+                        try { m.Invoke(c, new object[] { coord }); }
+                        catch { }
                     }
                 }
             }
-            catch (Exception e) { Plugin.Log.LogWarning("ReloadControllersForCoordinate: " + e.Message); }
+            catch (Exception e) { Plugin.Log.LogWarning("FireCoordinateSaved fallback: " + e.Message); }
+        }
+
+        /// <summary>单次触发 KKAPI.CharacterApi.OnCoordinateBeingLoaded(ctrl, nowCoordinate)，完整覆盖 1 参(Pushup) 与 2 参控制器。</summary>
+        private static void FireCoordinateLoaded(ChaControl ctrl)
+        {
+            if (ctrl == null || ctrl.nowCoordinate == null) return;
+            EnsureKkapiCoordMethods();
+            if (_kkapiOnCoordLoaded != null)
+            {
+                try
+                {
+                    _kkapiOnCoordLoaded.Invoke(null, new object[] { ctrl, ctrl.nowCoordinate });
+                    return;
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("FireCoordinateLoaded KKAPI: " + e.Message); }
+            }
+            try
+            {
+                Component[] comps = ctrl.GetComponents<Component>();
+                for (int i = 0; i < comps.Length; i++)
+                {
+                    Component c = comps[i];
+                    if (c == null || !IsCharaController(c.GetType())) continue;
+                    MethodInfo mInt = c.GetType().GetMethod("OnCoordinateBeingLoadedInternal",
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                        null, new Type[] { typeof(ChaFileCoordinate) }, null);
+                    if (mInt != null)
+                    {
+                        try { mInt.Invoke(c, new object[] { ctrl.nowCoordinate }); }
+                        catch (Exception e2) { Plugin.Log.LogWarning("coord reload " + c.GetType().Name + ": " + e2.Message); }
+                        continue;
+                    }
+                    MethodInfo m2 = c.GetType().GetMethod("OnCoordinateBeingLoaded",
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                        null, new Type[] { typeof(ChaFileCoordinate), typeof(bool) }, null);
+                    if (m2 != null)
+                    {
+                        try { m2.Invoke(c, new object[] { ctrl.nowCoordinate, false }); }
+                        catch (Exception e2) { Plugin.Log.LogWarning("coord reload " + c.GetType().Name + ": " + e2.Message); }
+                    }
+                }
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("FireCoordinateLoaded fallback: " + e.Message); }
         }
 
         private static bool IsCharaController(Type t)
@@ -1011,21 +1490,7 @@ namespace StudioPartialLoad
             return false;
         }
 
-        // ------------------------------------------------------------ Maker (Koikatu.exe)
-
-        private static bool _makerCoordActive;
-        private static ChaControl _makerCtrl;
-        private static ChaFileClothes _mcClothes;
-        private static ChaFileAccessory.PartsInfo[] _mcParts;
-        private static PluginData _mcKcox;
-        private static AbmxAndBustMerger.CoordBoneSnapshot _mcBones;
-        private static DynamicBoneDataMerger.LiveCoordDbdeSnapshot _mcDbde;
-        private static HashSet<int> _mcKeptAcc;
-        private static bool _mcEffClothesAcc;
-        private static bool _mcEffHairAcc;
-        private static PluginData _mcPushup;
-        private static PluginData _mcHac;
-        private static byte _mcShoes;
+        // ------------------------------------------------------------ Maker (Koikatu.exe / KoikatsuSunshine.exe)
 
         internal static void PatchMaker(Harmony harmony)
         {
@@ -1038,11 +1503,8 @@ namespace StudioPartialLoad
                 {
                     harmony.Patch(load,
                         new HarmonyMethod(typeof(Loader).GetMethod("MakerCoordFileBefore", BindingFlags.Static | BindingFlags.NonPublic)),
-                        new HarmonyMethod(typeof(Loader).GetMethod("MakerCoordFileAfter", BindingFlags.Static | BindingFlags.NonPublic)),
-                        null,
-                        new HarmonyMethod(typeof(Loader).GetMethod("MakerCoordFinalizer", BindingFlags.Static | BindingFlags.NonPublic)),
-                        null);
-                    Plugin.Log.LogInfo("maker patch ok: ChaFileCoordinate.LoadFile");
+                        null, null, null, null);
+                    Plugin.Log.LogInfo("maker patch ok: ChaFileCoordinate.LoadFile (single-pass)");
                 }
             }
             catch (Exception e) { Plugin.Log.LogWarning("maker patch ChaFileCoordinate.LoadFile failed: " + e.Message); }
@@ -1153,101 +1615,73 @@ namespace StudioPartialLoad
             }
         }
 
-        private static bool MakerCoordFileBefore(ChaFileCoordinate __instance)
+        private static bool MakerCoordFileBefore(ChaFileCoordinate __instance, string path, ref bool __result)
         {
             if (Plugin.SkipMakerHooks) return true;
-            _makerCoordActive = false;
+            if (!Plugin.Enabled.Value || !ReflectionUtil.InMakerNow()) return true;
+            ChaControl ctrl = ReflectionUtil.MakerChaCtrl();
+            if (ctrl == null || ctrl.nowCoordinate != __instance) return true;
+            ContourHighlighter.Clear();
+
+            if (!Plugin.AnyCoordinateSelected())
+            {
+                StatusMessage = "没有勾选任何服装卡项目，未读取。";
+                __result = false;
+                return false;
+            }
+
+            bool[] loadKinds = GetLoadKindsArray();
+            bool allKinds = true;
+            for (int i = 0; i < loadKinds.Length; i++) if (!loadKinds[i]) allKinds = false;
+            bool keepAllAcc = KeepAllSlotsFlag || (!Plugin.KClothesAcc && !Plugin.KHairAcc);
+
+            // 全选且非追加/无保留槽时零开销直通原生读取（同步预扩容与清活体旧服装 DBDE）
+            if (Plugin.AllCoordinateMainSelected() && !KeepAllSlotsFlag
+                && !AppendMode && allKinds && KeepSlots.Count == 0)
+            {
+                MoreAccessoriesCompat.PreExpandForCoordinateCard(ctrl, path);
+                DynamicBoneDataMerger.PruneLiveDbdeForFullCoordinateLoad(ctrl);
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return true;
+
+            LoadInProgress = true;
             try
             {
-                if (!Plugin.Enabled.Value || !ReflectionUtil.InMakerNow()) return true;
-                ContourHighlighter.Clear();
-                ChaControl ctrl = ReflectionUtil.MakerChaCtrl();
-                if (ctrl == null || ctrl.nowCoordinate != __instance) return true;
-                if (!Plugin.AnyCoordinateSelected()) { StatusMessage = "没有勾选任何服装卡项目，未读取。"; return false; }
-
-                bool[] loadKinds = GetLoadKindsArray();
-                bool allKinds = true;
-                for (int i = 0; i < loadKinds.Length; i++) if (!loadKinds[i]) allKinds = false;
-                // v4.4.0：Maker 服装卡全选且非追加/无保留槽时零开销直通原生读取（同步清活体旧服装 DBDE）
-                if (Plugin.AllCoordinateMainSelected() && !KeepAllSlotsFlag
-                    && !AppendMode && allKinds && KeepSlots.Count == 0)
+                ChaFileCoordinate cardCoord = LoadDetachedCoordinateCard(path);
+                if (cardCoord == null)
                 {
-                    DynamicBoneDataMerger.PruneLiveDbdeForFullCoordinateLoad(ctrl);
-                    return true;
+                    __result = false;
+                    return false;
                 }
 
-                _mcClothes = __instance.clothes;
-                _mcParts = __instance.accessory != null ? __instance.accessory.parts : null;
-                _mcKcox = ExtendedSave.GetExtendedDataById(__instance, "KCOX");
-                _mcBones = AbmxAndBustMerger.CaptureLiveCoordinateBones(ctrl);
-                _mcPushup = ExtendedSave.GetExtendedDataById(__instance, AbmxAndBustMerger.PushupId);
-                _mcHac = ExtendedSave.GetExtendedDataById(__instance, ExtDataMerger.HairAccId);
-                _mcShoes = ctrl.fileStatus.shoesType;
-                _makerCtrl = ctrl;
+                CoordinateUndoSnapshot snap = CaptureLiveCoordinateSnapshot(null, ctrl, null);
+                ChaFileAccessory.PartsInfo[] beforeParts = __instance.accessory != null ? __instance.accessory.parts : null;
+                byte beforeShoes = ctrl.fileStatus != null ? ctrl.fileStatus.shoesType : (byte)0;
+                AbmxAndBustMerger.CoordBoneSnapshot beforeBones = snap != null
+                    ? snap.SavedBones : AbmxAndBustMerger.CaptureLiveCoordinateBones(ctrl);
 
-                bool[] keptClothes = GetKeptKindsArray(!Plugin.KClothes, loadKinds);
-                bool keepAllAcc = KeepAllSlotsFlag || (!Plugin.KClothesAcc && !Plugin.KHairAcc);
-                _mcEffClothesAcc = !keepAllAcc && Plugin.KClothesAcc;
-                _mcEffHairAcc = !keepAllAcc && Plugin.KHairAcc;
-                _mcKeptAcc = keepAllAcc ? null : AccessoryMerger.ComputeCoordinateKeptSlots(
-                    _mcParts, Plugin.KClothesAcc, Plugin.KHairAcc, KeepSlots, KeepAllSlotsFlag, AppendMode);
-                _mcDbde = DynamicBoneDataMerger.SnapshotAndPruneLiveCoordinateDbde(
-                    ctrl, __instance, Plugin.KClothes, Plugin.KClothesBone, loadKinds, _mcEffClothesAcc, _mcEffHairAcc, _mcKeptAcc);
-                MaterialEditBridge.Set(ctrl, _mcKeptAcc, null, keepAllAcc, !Plugin.KClothes, keptClothes);
-                _makerCoordActive = true;
+                MergeCoordinateOffline(
+                    ctrl, __instance, cardCoord, snap != null ? snap.SavedCoord : null,
+                    beforeBones, loadKinds, allKinds, keepAllAcc, beforeParts, beforeShoes, path);
+
+                FireCoordinateLoaded(ctrl);
+                AbmxAndBustMerger.ApplyPreservedLiveCoordinateBones(ctrl, beforeBones, Plugin.KBodyBone, Plugin.KClothesBone);
+
+                __result = true;
+                return false;
             }
-            catch (Exception e) { Plugin.Log.LogWarning("maker coord before: " + e.Message); }
-            return true;
-        }
-
-        private static void MakerCoordFileAfter(ChaFileCoordinate __instance)
-        {
-            if (Plugin.SkipMakerHooks) return;
-            if (!_makerCoordActive) return;
-            _makerCoordActive = false;
-            try
+            catch (Exception e)
             {
-                if (!Plugin.Enabled.Value || !ReflectionUtil.InMakerNow()) return;
-                ChaControl ctrl = ReflectionUtil.MakerChaCtrl();
-                if (ctrl == null || ctrl.nowCoordinate != __instance) return;
-
-                bool[] loadKinds = GetLoadKindsArray();
-                ClothesMerger.MergeClothes(__instance.clothes, _mcClothes, !Plugin.KClothes, loadKinds, ctrl, _mcShoes);
-
-                Dictionary<int, int> remapped = null;
-                if (__instance.accessory != null)
-                {
-                    __instance.accessory.parts = AccessoryMerger.MergeCoordinateAccessories(
-                        _mcParts, __instance.accessory.parts, Plugin.KClothesAcc, Plugin.KHairAcc,
-                        KeepSlots, KeepAllSlotsFlag, AppendMode, out remapped);
-                    MaterialEditBridge.SetRemappedSlots(ctrl, remapped);
-                }
-
-                if (!Plugin.KClothesOverlays)
-                    ExtendedSave.SetExtendedDataById(__instance, "KCOX", _mcKcox);
-                AbmxAndBustMerger.FilterCoordinateExtBones(__instance, _mcBones, Plugin.KBodyBone, Plugin.KClothesBone);
-                DynamicBoneDataMerger.FilterCoordinateDynamicBoneData(
-                    ctrl, __instance, _mcDbde, Plugin.KClothes, Plugin.KClothesBone, loadKinds,
-                    _mcEffClothesAcc, _mcEffHairAcc, _mcKeptAcc, remapped, false);
-                if (!Plugin.KHairAcc && !AppendMode)
-                    ExtendedSave.SetExtendedDataById(__instance, ExtDataMerger.HairAccId, _mcHac);
-                AbmxAndBustMerger.MergeCoordinatePushup(__instance, _mcPushup, !Plugin.KClothes, loadKinds);
-
-                ReloadControllersForCoordinate(ctrl);
-                AbmxAndBustMerger.ApplyPreservedLiveCoordinateBones(ctrl, _mcBones, Plugin.KBodyBone, Plugin.KClothesBone);
+                Plugin.Log.LogError("MakerCoordFileBefore single-pass failed: " + e);
+                return true;
             }
-            catch (Exception e) { Plugin.Log.LogError("maker coord after: " + e); }
-            finally { MaterialEditBridge.ScheduleExpire(_makerCtrl); }
-        }
-
-        private static Exception MakerCoordFinalizer(Exception __exception)
-        {
-            if (_makerCoordActive)
+            finally
             {
-                _makerCoordActive = false;
-                MaterialEditBridge.ScheduleExpire(_makerCtrl);
+                LoadInProgress = false;
+                MaterialEditBridge.ScheduleExpire(ctrl);
             }
-            return __exception;
         }
 
         // ------------------------------------------------------------ 辅助

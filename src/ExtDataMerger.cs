@@ -1429,5 +1429,126 @@ namespace StudioPartialLoad
             }
             catch (Exception e) { Plugin.Log.LogWarning("MaterialEditor MergeTexDictWithRemap: " + e.Message); }
         }
+
+        /// <summary>
+        /// v0.11.2：服装卡单次合并时按槽位精准合并 HairAccessoryCustomizer (CoordinateHairAccessories)，
+        /// 兼容「保留发饰」、「追加模式」及槽号顺位重映射。
+        /// </summary>
+        internal static void MergeCoordinateHac(
+            ChaFileCoordinate dst,
+            PluginData beforeHac,
+            PluginData cardHac,
+            bool takeHairAcc,
+            HashSet<int> keptAccSlots,
+            HashSet<int> takenSrcSlots,
+            Dictionary<int, int> remappedSlots)
+        {
+            if (dst == null) return;
+            try
+            {
+                if (!takeHairAcc)
+                {
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, beforeHac);
+                    return;
+                }
+                bool hasKept = keptAccSlots != null && keptAccSlots.Count > 0;
+                bool hasRemap = remappedSlots != null && remappedSlots.Count > 0;
+                if (!hasKept && !hasRemap && beforeHac == null)
+                {
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, cardHac);
+                    return;
+                }
+                if (beforeHac == null && cardHac == null)
+                {
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, null);
+                    return;
+                }
+
+                Type infoType = ReflectionUtil.FindLoadedType("KK_Plugins.HairAccessoryCustomizer+HairAccessoryController+HairAccessoryInfo");
+                Type serializer = ReflectionUtil.FindLoadedType("MessagePack.MessagePackSerializer");
+                if (infoType == null || serializer == null)
+                {
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, cardHac ?? beforeHac);
+                    return;
+                }
+                MethodInfo deser = ReflectionUtil.FindStaticGenericMethod(serializer, "Deserialize", typeof(byte[]));
+                MethodInfo ser = ReflectionUtil.FindStaticGenericMethod(serializer, "Serialize", null);
+                if (deser == null || ser == null)
+                {
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, cardHac ?? beforeHac);
+                    return;
+                }
+
+                Type dictType = typeof(Dictionary<,>).MakeGenericType(typeof(int), infoType);
+                IDictionary merged = Activator.CreateInstance(dictType) as IDictionary;
+                if (merged == null) return;
+
+                if (beforeHac != null && beforeHac.data != null && hasKept)
+                {
+                    object raw;
+                    if (beforeHac.data.TryGetValue("CoordinateHairAccessories", out raw))
+                    {
+                        byte[] bytes = raw as byte[];
+                        if (bytes != null && bytes.Length > 0)
+                        {
+                            IDictionary bDict = deser.MakeGenericMethod(dictType).Invoke(null, new object[] { bytes }) as IDictionary;
+                            if (bDict != null)
+                            {
+                                foreach (DictionaryEntry kv in bDict)
+                                {
+                                    int slot = Convert.ToInt32(kv.Key);
+                                    if (keptAccSlots.Contains(slot)) merged[slot] = kv.Value;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (cardHac != null && cardHac.data != null)
+                {
+                    object raw;
+                    if (cardHac.data.TryGetValue("CoordinateHairAccessories", out raw))
+                    {
+                        byte[] bytes = raw as byte[];
+                        if (bytes != null && bytes.Length > 0)
+                        {
+                            IDictionary cDict = deser.MakeGenericMethod(dictType).Invoke(null, new object[] { bytes }) as IDictionary;
+                            if (cDict != null)
+                            {
+                                foreach (DictionaryEntry kv in cDict)
+                                {
+                                    int srcSlot = Convert.ToInt32(kv.Key);
+                                    if (takenSrcSlots != null && !takenSrcSlots.Contains(srcSlot)) continue;
+                                    int dstSlot = (remappedSlots != null && remappedSlots.ContainsKey(srcSlot))
+                                        ? remappedSlots[srcSlot] : srcSlot;
+                                    if (hasKept && keptAccSlots.Contains(dstSlot)) continue;
+                                    merged[dstSlot] = kv.Value;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (merged.Count == 0)
+                {
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, null);
+                    return;
+                }
+                byte[] packed = ser.MakeGenericMethod(dictType).Invoke(null, new object[] { merged }) as byte[];
+                if (packed != null)
+                {
+                    PluginData outPd = new PluginData();
+                    outPd.version = cardHac != null ? cardHac.version : (beforeHac != null ? beforeHac.version : 0);
+                    outPd.data = new Dictionary<string, object>();
+                    outPd.data["CoordinateHairAccessories"] = packed;
+                    ExtendedSave.SetExtendedDataById(dst, HairAccId, outPd);
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("MergeCoordinateHac: " + e.Message);
+                ExtendedSave.SetExtendedDataById(dst, HairAccId, takeHairAcc ? cardHac : beforeHac);
+            }
+        }
     }
 }

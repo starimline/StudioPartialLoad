@@ -129,6 +129,32 @@ namespace StudioPartialLoad
         }
 
         /// <summary>
+        /// v0.11.2：预计算“新服装卡中真正被采纳的源饰品槽位集合”，供 MaterialEditBridge 与 HAC 在重映射前精准剥离未勾选的新卡饰品。
+        /// </summary>
+        internal static HashSet<int> ComputeCoordinateTakenSrcSlots(
+            ChaFileAccessory.PartsInfo[] card,
+            bool takeClothesAcc,
+            bool takeHairAcc,
+            HashSet<int> manualKeepSlots,
+            bool keepAllSlots,
+            bool appendMode)
+        {
+            HashSet<int> taken = new HashSet<int>();
+            if (card == null || keepAllSlots || (!takeClothesAcc && !takeHairAcc)) return taken;
+            for (int i = 0; i < card.Length; i++)
+            {
+                ChaFileAccessory.PartsInfo p = card[i];
+                if (IsEmptyAccessory(p)) continue;
+                bool isHair = IsHairOrHead(p);
+                bool takeThis = isHair ? takeHairAcc : takeClothesAcc;
+                if (!takeThis) continue;
+                if (!appendMode && manualKeepSlots != null && manualKeepSlots.Contains(i)) continue;
+                taken.Add(i);
+            }
+            return taken;
+        }
+
+        /// <summary>
         /// v4.4.0：统一的服装卡饰品合并器（与人物卡完全同构，彻底拆开 服装饰品 / 头发饰品，并支持真正的 追加到空槽 模式）：
         /// - keepAllSlots 或 (!takeClothesAcc && !takeHairAcc)：原样保留全部旧饰品；
         /// - appendMode=true（追加模式）：原位保留当前全部已有饰品，将新卡勾选类别的饰品放入空槽（不足自动扩容）；

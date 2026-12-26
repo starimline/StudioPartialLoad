@@ -818,6 +818,14 @@ namespace StudioPartialLoad
         }
 
         /// <summary>
+        /// v0.11.2 轻量服装卡撤销专用：完整还原快照中的实时 KKABMX 骨骼与 Per-Coord 状态（含清理撤销前新卡新增的修改器）。
+        /// </summary>
+        internal static void RestoreAllLiveCoordinateBones(ChaControl ctrl, CoordBoneSnapshot snap)
+        {
+            ApplyPreservedLiveCoordinateBones(ctrl, snap, false, false);
+        }
+
+        /// <summary>
         /// ReloadControllersForCoordinate 之后：
         /// 将原角色在快照中保留类别的实时 KKABMX 套装级骨骼精准恢复回 BoneController（修复 ShinomiyaKaguya 大腿/腰部骨骼被清零），
         /// 并清除任何由新卡写入但未勾选类别的残留修改器。
@@ -850,7 +858,8 @@ namespace StudioPartialLoad
                     }
                 }
                 MethodInfo removeMod = ctrlType.GetMethod("RemoveModifier", BindingFlags.Instance | BindingFlags.Public);
-                PropertyInfo pNeedsRefresh = ctrlType.GetProperty("NeedsFullRefresh", BindingFlags.Instance | BindingFlags.Public);
+                MethodInfo mOnDataChangedCo = ctrlType.GetMethod("OnDataChangedCo", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                MethodInfo mApplyEffects = ctrlType.GetMethod("ApplyEffects", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                 PropertyInfo pNeedsBase = ctrlType.GetProperty("NeedsBaselineUpdate", BindingFlags.Instance | BindingFlags.Public);
 
                 // 索引原快照里所有需要保留的骨骼
@@ -940,7 +949,25 @@ namespace StudioPartialLoad
                     }
                 }
 
-                if (pNeedsRefresh != null) pNeedsRefresh.SetValue(boneCtrl, true, null);
+                // 严禁设置 NeedsFullRefresh = true：BoneController.LateUpdate() 遇 NeedsFullRefresh 会调 OnReload(Studio, false)，
+                // 从人物卡 chaFile.extendedData 全量覆盖 ModifierDict，直接抹掉刚刚载入的新服装卡套装级骨骼（如 cf_d_sk_00_00 / cf_d_sk_top）！
+                // 正确做法：先同步 ApplyEffects() 将新裙与保留身体骨立即应用到活体骨骼（早于 ctrl.Reload），
+                // 再重启 OnDataChangedCo() 在帧末绑定新模型骨骼并更新备份/基线。
+                if (mApplyEffects != null)
+                {
+                    try { mApplyEffects.Invoke(boneCtrl, null); } catch { }
+                }
+                MonoBehaviour boneMb = boneCtrl as MonoBehaviour;
+                if (boneMb != null && mOnDataChangedCo != null)
+                {
+                    try
+                    {
+                        boneMb.StopAllCoroutines();
+                        IEnumerator co = mOnDataChangedCo.Invoke(boneCtrl, null) as IEnumerator;
+                        if (co != null) boneMb.StartCoroutine(co);
+                    }
+                    catch { }
+                }
                 if (removedAny && pNeedsBase != null) pNeedsBase.SetValue(boneCtrl, true, null);
 
                 // 若当前已无残留规则或规则变更，先同步刷新 ManagedBones 再重新触发一次 OutfitSyncController 评估

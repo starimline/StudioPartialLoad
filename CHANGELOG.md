@@ -5,6 +5,24 @@ Version numbering follows pre-1.0 semantic milestones (`0.1.0` – `0.11.x`) ahe
 
 ---
 
+## [0.11.2] - 2026-12-26
+
+### Performance
+- **Single-Pass Offline Coordinate Loading (`LoadersAndPatches.cs`, `AccessoryMerger.cs`, `ExtDataMerger.cs`, `MaterialEditBridge.cs`)**:
+  - Replaced the double-pass coordinate load (`OCIChar.LoadClothesFile` followed by a second `Reload` and controller refresh) with a single detached `ChaFileCoordinate.LoadFile` read, in-memory merge, and a single `Reload` + `KKAPI.CharacterApi.OnCoordinateBeingLoaded` pass (skipping model reload entirely on texture/bone-only swaps).
+  - Scoped `MaterialEditBridge` capture/restore strictly to the active `CoordinateIndex` and stripped unselected source accessory slots prior to remapping.
+  - Added slot-aware `HairAccessoryCustomizer` (`CoordinateHairAccessories`) merging and unified `KKAPI.CharacterApi.OnCoordinateBeingLoaded` dispatch (fixing missed 1-parameter controllers such as `KK_Pushup`).
+- **Lightweight In-Memory Coordinate Undo (`LoadersAndPatches.cs`)**:
+  - Replaced full-character `SaveCharaFile` undo snapshots (20–50 MB synchronous compression + `DBDE.RefreshBoneList` side effect) on coordinate loads—both partial and full-load passthrough—with zero-disk-write single-coordinate in-memory snapshots.
+  - Added per-stage timing logs (`read / snap / merge / ctrl / reload`) for diagnostics.
+
+### Fixed
+- **Coordinate ABMX Overwrite & First-Load Skirt Clipping (`AbmxAndBustMerger.cs`, `LoadersAndPatches.cs`)**:
+  - Stopped setting `KKABMX.BoneController.NeedsFullRefresh = true` after restoring preserved body bones (which triggered `OnReload(Studio, false)` from `chaFile.extendedData` and wiped newly loaded coordinate-level `cf_d_sk_*` modifiers); replaced with synchronous `ApplyEffects()` plus restarting `OnDataChangedCo()`.
+  - Restored native `OCIChar.LoadClothesFile` lifecycle order in Studio partial coordinate loading and Undo: `OnCoordinateBeingLoaded` + preserved bone application → `AssignCoordinate` + array sync → single `Reload` + platform finalize (`GameCompat.KK/KKS.cs`).
+
+---
+
 ## [0.11.1] - 2026-12-25
 
 ### Fixed
